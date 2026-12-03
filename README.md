@@ -32,7 +32,7 @@ The Advanced interfaces page from upstream is still there, for uploading ordinar
 2. Open the app configuration panel, **The Gate** page, and copy the SSH public key shown there.
 3. In the OVH (or other) panel, create a minimal Debian VPS and add that public key for the SSH user (often `debian` on OVH Debian images).
 4. Back in YunoHost, enter the VPS IP address or hostname (and the SSH user or port if they are not the defaults). Click **Test connection**, compare the fingerprint with the provider console, then click **Pin host key**.
-5. Review the port list (pre-filled from the YunoHost firewall) and the networks that stay outside the tunnel, then press **Connect and set up the VPS**.
+5. Review the port list (pre-filled from the YunoHost firewall) and the networks that stay outside the tunnel. Optionally paste extra WireGuard® public keys (for example a Mac) and turn on **Allow traffic between peers** if those devices should reach this Compy through the VPS. Then press **Connect and set up the VPS**.
 6. For nohost.me, wait for DynDNS to pick up the VPS IP. For a custom domain, point the DNS A record at the VPS IPv4 address. Do not publish an AAAA record in this version. Set PTR/rDNS on the VPS if you send mail.
 
 If a button fails, the panel may only show "Failed to run action". The details are in **Tools > Logs** (or `yunohost log show`). If a log entry stays open and later admin tasks appear under it, run `sudo systemctl restart yunohost-api`.
@@ -40,6 +40,10 @@ If a button fails, the panel may only show "Failed to run action". The details a
 Removing the app does not uninstall the VPS side. To tear The Gate down later, run the setup script on the VPS with `--uninstall` while you still have SSH access.
 
 ## Changelog
+
+### 1.0.20210914+gate2~ynh1
+
+You can add extra WireGuard® peers (for example a Mac) on The Gate page and optionally allow traffic between peers, so those devices can reach your Compy on the tunnel (default 10.99.0.2). The VPS stores the extra peers and the option, and reapplies them when you Connect or Re-sync; they are no longer wiped by a re-run. After upgrading, enter any extra keys, Save, and click **Re-sync ports**. If you already added a peer by hand on the VPS, paste its public key first, or that peer will be removed. A Mac client example is in [doc/ADMIN.md](doc/ADMIN.md) (`AllowedIPs` must be the tunnel subnet, `PersistentKeepalive = 25`).
 
 ### 1.0.20210914+gate1~ynh1
 

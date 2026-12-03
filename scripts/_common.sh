@@ -33,6 +33,8 @@ compy_init_settings() {
     ynh_app_setting_set --key=compy_last_result --value=""
     ynh_app_setting_set --key=compy_bypass_nets --value=""
     ynh_app_setting_set --key=compy_full_tunnel --value="0"
+    ynh_app_setting_set --key=compy_extra_peers --value=""
+    ynh_app_setting_set --key=compy_allow_peer_traffic --value="0"
     ynh_app_setting_set --key=compy_initialized --value="1"
 }
 
@@ -49,6 +51,16 @@ compy_ensure_settings() {
     if [[ -z "$(ynh_app_setting_get --key=compy_full_tunnel 2>/dev/null || true)" ]]; then
         if ! grep -q '^compy_full_tunnel:' "/etc/yunohost/apps/${app}/settings.yml" 2>/dev/null; then
             ynh_app_setting_set --key=compy_full_tunnel --value="0"
+        fi
+    fi
+    if [[ -z "$(ynh_app_setting_get --key=compy_extra_peers 2>/dev/null || true)" ]]; then
+        if ! grep -q '^compy_extra_peers:' "/etc/yunohost/apps/${app}/settings.yml" 2>/dev/null; then
+            ynh_app_setting_set --key=compy_extra_peers --value=""
+        fi
+    fi
+    if [[ -z "$(ynh_app_setting_get --key=compy_allow_peer_traffic 2>/dev/null || true)" ]]; then
+        if ! grep -q '^compy_allow_peer_traffic:' "/etc/yunohost/apps/${app}/settings.yml" 2>/dev/null; then
+            ynh_app_setting_set --key=compy_allow_peer_traffic --value="0"
         fi
     fi
 }

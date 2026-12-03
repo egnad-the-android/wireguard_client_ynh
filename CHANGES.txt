@@ -1,6 +1,55 @@
 # The Gate (fork of wireguard_client_ynh 1.0.20210914~ynh1, commit 51a1f342).
 
 ================================================================================
+1.0.20210914+gate2~ynh1
+================================================================================
+
+Extra WireGuard peers and optional peer-to-peer forwarding on the VPS, so
+a device such as a Mac can join the same tunnel and reach the home Compy
+(and vice versa). Re-running setup or Re-sync ports no longer wipes
+hand-managed extra peers if they are entered in the panel; the VPS stores
+them and reapplies them on each run.
+
+conf/vps_setup.sh
+    New --extra-peer KEY[=IP] (repeatable), --clear-extra-peers, and
+    --allow-peer-traffic 0|1. Extra peers become additional [Peer] blocks
+    in /etc/wireguard/wg0.conf (AllowedIPs = <ip>/32). Addresses default
+    to the next free host after the home peer (.3, .4, …) or an explicit
+    IP; keys and IPs are validated (no duplicates, not the home or VPS
+    key, not .1/.2, must be in the subnet). The list is stored in
+    /etc/compy/extra-peers.list and re-read when those args are omitted,
+    like ports.list. --allow-peer-traffic is stored in /etc/compy/state
+    and likewise re-used when omitted (default 0). When on, the nftables
+    forward chain of table ip compy accepts wg0-to-wg0 traffic on the
+    tunnel subnet, before the final counter drop. Machine-readable
+    output adds COMPY_EXTRA_PEERS=ip:pubkey,... and
+    COMPY_ALLOW_PEER_TRAFFIC=0|1.
+
+config_panel.toml and conf/config_panel.template.toml
+    Step 3 gains a text area "Extra peers: one WireGuard public key per
+    line, optionally KEY=IP" and a boolean "Allow traffic between peers"
+    (default off). Connect / Re-sync help mentions these fields.
+
+scripts/_common.sh, scripts/_compy.sh, scripts/upgrade
+    New settings compy_extra_peers (empty) and compy_allow_peer_traffic
+    (0) so existing installs keep working. Setup and Re-sync pass the
+    panel values to the VPS script; an empty extra-peers field sends
+    --clear-extra-peers so the VPS matches the panel. After a successful
+    run, the text area is rewritten with the assigned KEY=IP lines.
+    Upgrade reminds the admin to Save extra peers and Re-sync, and to
+    paste any already hand-added peer key first.
+
+doc/ADMIN.md, doc/ADMIN_fr.md, README.md
+    Documents the panel flow and a Mac client example (AllowedIPs = the
+    tunnel subnet, PersistentKeepalive = 25).
+
+After upgrading a live install: open The Gate page, enter any extra peer
+public keys, turn on Allow traffic between peers if you want them to
+reach this Compy, Save, then click Re-sync ports. If you already added a
+peer by hand on the VPS, paste its public key before Re-sync or it will
+be removed.
+
+================================================================================
 1.0.20210914+gate1~ynh1  (compy8, rebranded as The Gate)
 ================================================================================
 
