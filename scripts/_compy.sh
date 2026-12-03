@@ -668,7 +668,8 @@ compy_append_vps_peer_args() {
     _compy_peer_args+=(--allow-peer-traffic "$allow")
     raw="$(_compy_setting compy_extra_peers || true)"
     while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line//$''/}"
+        line="${line//$'
+'/}"
         line="${line#"${line%%[![:space:]]*}"}"
         line="${line%"${line##*[![:space:]]}"}"
         [[ -n "$line" && "$line" != \#* ]] || continue
@@ -693,17 +694,18 @@ _compy_store_extra_peers_from_result() {
         return 0
     fi
     local out="" item ip key
-    local IFS=','
-    # shellcheck disable=SC2086
-    for item in $raw; do
+    local -a items=()
+    # Split on commas without changing IFS: a changed IFS would leak into the
+    # YunoHost helper called below and break its argument parsing.
+    IFS=',' read -r -a items <<<"$raw"
+    for item in "${items[@]}"; do
         item="${item#"${item%%[![:space:]]*}"}"
         item="${item%"${item##*[![:space:]]}"}"
         [[ -n "$item" ]] || continue
         ip="${item%%:*}"
         key="${item#*:}"
         if [[ -n "$out" ]]; then
-            out+=$'
-'
+            out+=$'\n'
         fi
         out+="${key}=${ip}"
     done
