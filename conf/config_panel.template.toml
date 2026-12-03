@@ -134,6 +134,18 @@ If a button fails, the panel may only show "Failed to run action". The details a
         help = """Comma-separated IPv4 CIDRs that must not go through the VPS. The default is auto-detected connected subnets plus 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, and 100.64.0.0/10 (CGNAT, including typical Starlink WAN). The WireGuard® endpoint is always pinned on the home WAN automatically. Edit, then Save, before you set up or start the tunnel. Do not add 0.0.0.0/0."""
         # default is filled by the getter when the saved setting is empty
 
+        [compy.tunnel.compy_extra_peers]
+        ask = "Extra peers: one WireGuard public key per line, optionally KEY=IP"
+        type = "text"
+        help = """Optional extra WireGuard® clients on the same tunnel (for example a Mac mini). One public key per line. To pick an address, write KEY=IP on that line (the key already ends with =, so it looks like `Abcd...xyz==10.99.0.3`). If you omit the IP, the VPS assigns the next free address after this Compy (10.99.0.3, 10.99.0.4, …). After Connect or Re-sync, this field is rewritten with the assigned addresses. These peers are stored on the VPS and kept across re-runs. Leave the field empty and Re-sync to remove them. Do not paste this Compy's own key; it is already the home peer. On the extra peer, AllowedIPs must be the whole tunnel subnet (for example 10.99.0.0/24), and PersistentKeepalive = 25 is recommended."""
+
+        [compy.tunnel.compy_allow_peer_traffic]
+        ask = "Allow traffic between peers"
+        type = "boolean"
+        default = false
+        help = "When on, devices on the WireGuard® tunnel (for example a Mac at 10.99.0.3 and this Compy at 10.99.0.2) can reach each other through the VPS. Off by default: the VPS only forwards public ports to your Compy and internet from the tunnel, not peer-to-peer. Save, then click Connect and set up the VPS or Re-sync ports."
+
+
     [compy.portsbtn]
     name = "Step 3b — Port list helper"
 
@@ -151,14 +163,14 @@ If a button fails, the panel may only show "Failed to run action". The details a
         ask = "Connect and set up the VPS"
         style = "success"
         icon = "rocket"
-        help = "Requires a pinned host key. Generates the local WireGuard® key if needed, runs the setup script on the VPS over SSH, writes a full-tunnel client config, brings it up, and keeps it only if handshake, tunnel ping, and https://ip.yunohost.org (VPS public IP) all succeed. Otherwise the change is rolled back. If this fails, the panel may only show 'Failed to run action'; details are in Tools > Logs."
+        help = "Requires a pinned host key. Generates the local WireGuard® key if needed, runs the setup script on the VPS over SSH (including any extra peers and the 'Allow traffic between peers' option), writes a full-tunnel client config, brings it up, and keeps it only if handshake, tunnel ping, and https://ip.yunohost.org (VPS public IP) all succeed. Otherwise the change is rolled back. If this fails, the panel may only show 'Failed to run action'; details are in Tools > Logs."
 
         [compy.actions.compy_resync_ports]
         type = "button"
         ask = "Re-sync ports"
         style = "info"
         icon = "exchange"
-        help = "Re-runs the VPS script with the current port list (idempotent). The tunnel itself is not rebuilt unless the peer key or subnet changed. Also applies firewall updates such as allowing a ping to the tunnel gateway. If this fails, the panel may only show 'Failed to run action'; details are in Tools > Logs."
+        help = "Re-runs the VPS script with the current port list, extra peers, and 'Allow traffic between peers' option (idempotent). The tunnel itself is not rebuilt unless the peer key or subnet changed. Also applies firewall updates such as allowing a ping to the tunnel gateway. If you already added a peer by hand on the VPS, paste its public key here and Save before Re-sync, or that peer will be removed. If this fails, the panel may only show 'Failed to run action'; details are in Tools > Logs."
 
         [compy.actions.compy_test_ports]
         type = "button"

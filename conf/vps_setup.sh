@@ -29,6 +29,8 @@
 #   COMPY_WG_PEER_IP=10.99.0.2
 #   COMPY_WG_SUBNET=10.99.0.0/24
 #   COMPY_PUBLIC_IP=...
+#   COMPY_EXTRA_PEERS=10.99.0.3:KEY,10.99.0.4:KEY
+#   COMPY_ALLOW_PEER_TRAFFIC=0
 # or:
 #   COMPY_RESULT=fail
 #   COMPY_ERROR=...
@@ -49,6 +51,7 @@ COMPY_DIR="/etc/compy"
 COMPY_LOG="/var/log/compy-vps-setup.log"
 COMPY_NFT="${COMPY_DIR}/compy.nft"
 COMPY_PORTS_FILE="${COMPY_DIR}/ports.list"
+COMPY_EXTRA_PEERS_FILE="${COMPY_DIR}/extra-peers.list"
 COMPY_STATE="${COMPY_DIR}/state"
 WG_DIR="/etc/wireguard"
 WG_IF="wg0"
@@ -69,6 +72,15 @@ UNINSTALL=0
 PURGE=0
 # 1 = also SNAT DNATed inbound packets (needed while the home box is still split-tunnel).
 SNAT_DNAT=1
+# Extra peers: --extra-peer / --clear-extra-peers replace the stored list when given;
+# if omitted, /etc/compy/extra-peers.list is re-used (same idea as ports.list).
+EXTRA_PEERS_PROVIDED=0
+CLEAR_EXTRA_PEERS=0
+EXTRA_PEER_SPECS=()
+EXTRA_PEER_KEYS=()
+EXTRA_PEER_IPS=()
+# Empty means "not passed"; resolve_allow_peer_traffic reads /etc/compy/state, default 0.
+ALLOW_PEER_TRAFFIC=""
 
 # Log file is created in main() once we know we are root and not just --help.
 
@@ -118,6 +130,20 @@ Usage: compy-vps-setup [options]
   --no-dnat-snat      Do not SNAT DNATed inbound packets. Use only after the home box
                       is a verified full tunnel, so replies return through wg0 and
                       YunoHost sees real client IPs.
+  --extra-peer SPEC   Extra WireGuard peer (repeatable). SPEC is a 44-character public
+                      key, optionally KEY=IP (the key already ends with =, so this
+                      looks like KEY==10.99.0.3). If IP is omitted, the next free
+                      host after the home peer is used (.3, .4, …). If any
+                      --extra-peer or --clear-extra-peers is given, this list
+                      replaces the stored list; if both are omitted,
+                      /etc/compy/extra-peers.list is re-used (like --ports).
+  --clear-extra-peers Drop all extra peers (alone to clear, or with --extra-peer
+                      to replace the list).
+  --allow-peer-traffic 0|1
+                      When 1, forward traffic between WireGuard peers on the
+                      tunnel subnet (so e.g. a Mac at 10.99.0.3 can reach the
+                      home Compy at 10.99.0.2). Default 0. If omitted on a
+                      re-run, the last saved value in /etc/compy/state is kept.
   --uninstall         Stop WG, remove the nftables table and boot units. Keys are kept.
   --purge             With --uninstall, also delete keys and /etc/compy
   -h, --help          Show this help
@@ -148,6 +174,17 @@ while [[ $# -gt 0 ]]; do
             PUBLIC_IF="$2"; shift 2 ;;
         --dnat-snat)    SNAT_DNAT=1; shift ;;
         --no-dnat-snat) SNAT_DNAT=0; shift ;;
+        --extra-peer)
+            [[ $# -ge 2 ]] || fail "missing value for --extra-peer"
+            EXTRA_PEERS_PROVIDED=1
+            EXTRA_PEER_SPECS+=("$2"); shift 2 ;;
+        --clear-extra-peers)
+            EXTRA_PEERS_PROVIDED=1
+            CLEAR_EXTRA_PEERS=1
+            shift ;;
+        --allow-peer-traffic)
+            [[ $# -ge 2 ]] || fail "missing value for --allow-peer-traffic"
+            ALLOW_PEER_TRAFFIC="$2"; shift 2 ;;
         --uninstall) UNINSTALL=1; shift ;;
         --purge)     PURGE=1; shift ;;
         -h|--help)   usage; exit 0 ;;
@@ -283,11 +320,207 @@ parse_subnet() {
     SERVER_IP="$(int_to_ip "$first")"
     PEER_IP="$(int_to_ip "$second")"
     SUBNET_CIDR="$(int_to_ip "$net")/${PREFIXLEN}"
+    NET_INT="$net"
+    BCAST_INT="$(printf '%u' $(( bcast & 0xFFFFFFFF )) )"
 }
 
 is_wg_key() {
     # Standard WireGuard keys are 32 bytes base64 (44 chars, ending with =).
     [[ "$1" =~ ^[A-Za-z0-9+/]{43}=$ ]]
+}
+
+# Trim leading/trailing whitespace (including CR from a Windows textarea).
+_trim() {
+    local s="$1"
+    s="${s//$'
+'/}"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
+
+# Parse "KEY", "KEY=IP", or "KEY IP" into _ep_key and _ep_ip (ip may be empty).
+# A WireGuard key already ends with =, so KEY=IP looks like Abcd...xyz==10.99.0.3.
+parse_extra_peer_spec() {
+    local spec
+    spec="$(_trim "$1")"
+    _ep_key=""
+    _ep_ip=""
+    if is_wg_key "$spec"; then
+        _ep_key="$spec"
+        return 0
+    fi
+    if [[ "$spec" =~ ^([A-Za-z0-9+/]{43}=)[=[:space:]]+([0-9]{1,3}(\.[0-9]{1,3}){3})$ ]]; then
+        _ep_key="${BASH_REMATCH[1]}"
+        _ep_ip="${BASH_REMATCH[2]}"
+        is_wg_key "$_ep_key" || return 1
+        return 0
+    fi
+    return 1
+}
+
+ip_is_tunnel_host() {
+    local ip="$1" n
+    n="$(ip_to_int "$ip")" || return 1
+    (( n > NET_INT && n < BCAST_INT ))
+}
+
+_next_free_host() {
+    # Requires used IPs in the USED_IPS array. Prints the first free host or returns 1.
+    local n start end cand ipu taken
+    start=$(( NET_INT + 1 ))
+    end=$(( BCAST_INT - 1 ))
+    for ((n=start; n<=end; n++)); do
+        cand="$(int_to_ip "$n")"
+        taken=0
+        for ipu in "${USED_IPS[@]}"; do
+            if [[ "$ipu" == "$cand" ]]; then
+                taken=1
+                break
+            fi
+        done
+        if [[ $taken -eq 0 ]]; then
+            printf '%s' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+load_extra_peer_specs_from_file() {
+    EXTRA_PEER_SPECS=()
+    local f="$COMPY_EXTRA_PEERS_FILE" line
+    [[ -f "$f" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="$(_trim "$line")"
+        [[ -n "$line" && "$line" != \#* ]] || continue
+        EXTRA_PEER_SPECS+=("$line")
+    done <"$f"
+}
+
+# Fill EXTRA_PEER_KEYS / EXTRA_PEER_IPS from --extra-peer/--clear-extra-peers,
+# or from /etc/compy/extra-peers.list when those args were omitted.
+# Requires PEER_PUBKEY, SERVER_IP, PEER_IP, NET_INT, BCAST_INT, SUBNET_CIDR.
+# SERVER_PUBKEY is checked later if it is not set yet.
+resolve_extra_peers() {
+    EXTRA_PEER_KEYS=()
+    EXTRA_PEER_IPS=()
+
+    if [[ "${EXTRA_PEERS_PROVIDED:-0}" -eq 0 ]]; then
+        if [[ -f "$COMPY_EXTRA_PEERS_FILE" ]]; then
+            load_extra_peer_specs_from_file
+            msg "Re-using extra peers from $COMPY_EXTRA_PEERS_FILE"
+        fi
+    elif [[ "${CLEAR_EXTRA_PEERS:-0}" -eq 1 && ${#EXTRA_PEER_SPECS[@]} -eq 0 ]]; then
+        msg "Clearing all extra peers (--clear-extra-peers)"
+    fi
+
+    local spec key ip i j
+    local -a keys=() ips=()
+    for spec in "${EXTRA_PEER_SPECS[@]+"${EXTRA_PEER_SPECS[@]}"}"; do
+        parse_extra_peer_spec "$spec" || fail "invalid --extra-peer '$spec' (expected a 44-character WireGuard public key, optionally KEY=IP)"
+        key="$_ep_key"
+        ip="$_ep_ip"
+        if [[ "$key" == "$PEER_PUBKEY" ]]; then
+            fail "extra peer key matches the home Compy --peer-pubkey; the home peer is already in the tunnel"
+        fi
+        if [[ -n "${SERVER_PUBKEY:-}" && "$key" == "$SERVER_PUBKEY" ]]; then
+            fail "extra peer key matches the VPS server public key"
+        fi
+        for ((i=0; i<${#keys[@]}; i++)); do
+            if [[ "${keys[$i]}" == "$key" ]]; then
+                fail "duplicate extra peer public key: $key"
+            fi
+        done
+        if [[ -n "$ip" ]]; then
+            ip_is_tunnel_host "$ip" || fail "extra peer IP '$ip' is not a usable host address in $SUBNET_CIDR"
+            if [[ "$ip" == "$SERVER_IP" ]]; then
+                fail "extra peer IP $ip is the VPS tunnel address"
+            fi
+            if [[ "$ip" == "$PEER_IP" ]]; then
+                fail "extra peer IP $ip is the home Compy tunnel address"
+            fi
+            for ((i=0; i<${#ips[@]}; i++)); do
+                if [[ -n "${ips[$i]}" && "${ips[$i]}" == "$ip" ]]; then
+                    fail "duplicate extra peer IP: $ip"
+                fi
+            done
+        fi
+        keys+=("$key")
+        ips+=("$ip")
+    done
+
+    USED_IPS=("$SERVER_IP" "$PEER_IP")
+    for ((i=0; i<${#ips[@]}; i++)); do
+        if [[ -n "${ips[$i]}" ]]; then
+            USED_IPS+=("${ips[i]}")
+        fi
+    done
+
+    for ((i=0; i<${#keys[@]}; i++)); do
+        if [[ -z "${ips[$i]}" ]]; then
+            ips[i]="$(_next_free_host)" || fail "no free tunnel address left in $SUBNET_CIDR for extra peers"
+            USED_IPS+=("${ips[i]}")
+        fi
+        EXTRA_PEER_KEYS+=("${keys[$i]}")
+        EXTRA_PEER_IPS+=("${ips[$i]}")
+    done
+
+    if ((${#EXTRA_PEER_KEYS[@]} > 0)); then
+        local list=""
+        for ((j=0; j<${#EXTRA_PEER_KEYS[@]}; j++)); do
+            list+="${EXTRA_PEER_IPS[$j]} "
+        done
+        msg "Extra peers: ${#EXTRA_PEER_KEYS[@]} (${list% })"
+    else
+        msg "Extra peers: none"
+    fi
+}
+
+reject_extra_peer_server_key() {
+    local i
+    for ((i=0; i<${#EXTRA_PEER_KEYS[@]}; i++)); do
+        if [[ "${EXTRA_PEER_KEYS[$i]}" == "$SERVER_PUBKEY" ]]; then
+            fail "extra peer key matches the VPS server public key"
+        fi
+    done
+}
+
+# If --allow-peer-traffic was omitted, re-read the last value from /etc/compy/state (default 0).
+resolve_allow_peer_traffic() {
+    if [[ -n "${ALLOW_PEER_TRAFFIC}" ]]; then
+        [[ "$ALLOW_PEER_TRAFFIC" == "0" || "$ALLOW_PEER_TRAFFIC" == "1" ]]             || fail "--allow-peer-traffic must be 0 or 1 (got '$ALLOW_PEER_TRAFFIC')"
+        return 0
+    fi
+    if [[ -f "$COMPY_STATE" ]]; then
+        ALLOW_PEER_TRAFFIC="$(awk -F= '$1=="ALLOW_PEER_TRAFFIC" {sub(/^[^=]+=/,""); print; exit}' "$COMPY_STATE")"
+        if [[ -n "$ALLOW_PEER_TRAFFIC" ]]; then
+            msg "Re-using --allow-peer-traffic=$ALLOW_PEER_TRAFFIC from $COMPY_STATE"
+        fi
+    fi
+    ALLOW_PEER_TRAFFIC="${ALLOW_PEER_TRAFFIC:-0}"
+    [[ "$ALLOW_PEER_TRAFFIC" == "0" || "$ALLOW_PEER_TRAFFIC" == "1" ]]         || fail "invalid ALLOW_PEER_TRAFFIC in $COMPY_STATE (expected 0 or 1)"
+}
+
+save_extra_peers_file() {
+    local j
+    mkdir -p "$COMPY_DIR"
+    {
+        printf '%s\n' "# Generated by The Gate (compy-vps-setup). One peer per line: PUBLICKEY=IP"
+        for ((j=0; j<${#EXTRA_PEER_KEYS[@]}; j++)); do
+            printf '%s=%s\n' "${EXTRA_PEER_KEYS[$j]}" "${EXTRA_PEER_IPS[$j]}"
+        done
+    } >"$COMPY_EXTRA_PEERS_FILE"
+    chmod 600 "$COMPY_EXTRA_PEERS_FILE"
+}
+
+extra_peers_emit_value() {
+    local out="" j
+    for ((j=0; j<${#EXTRA_PEER_KEYS[@]}; j++)); do
+        [[ -n "$out" ]] && out+=","
+        out+="${EXTRA_PEER_IPS[$j]}:${EXTRA_PEER_KEYS[$j]}"
+    done
+    printf '%s' "$out"
 }
 
 need_root() {
@@ -427,6 +660,10 @@ $(if [[ -n "$udp_csv" ]]; then
 fi)
         # Outbound internet from the home peer (full-tunnel default route).
         iifname "${WG_IF}" oifname "${PUBLIC_IF}" ip saddr ${SUBNET_CIDR} accept
+$(if [[ "${ALLOW_PEER_TRAFFIC}" == "1" ]]; then
+    printf '        # Optional: allow WireGuard peers to reach each other (e.g. a Mac and the home Compy).\n'
+    printf '        iifname "%s" oifname "%s" ip saddr %s ip daddr %s accept\n' "$WG_IF" "$WG_IF" "$SUBNET_CIDR" "$SUBNET_CIDR"
+fi)
         counter drop
     }
 
@@ -534,11 +771,12 @@ ensure_server_keys() {
 }
 
 write_wg_conf() {
-    local key
+    local key i
     key="$(tr -d '\n' <"$SERVER_KEY")"
     # Do not put PostUp/PostDown here: nftables is managed separately so
     # port re-sync does not require bouncing the tunnel.
-    cat >"$WG_CONF" <<EOF
+    {
+        cat <<EOF
 [Interface]
 Address = ${SERVER_IP}/${PREFIXLEN}
 ListenPort = ${WG_PORT}
@@ -549,6 +787,15 @@ MTU = 1420
 PublicKey = ${PEER_PUBKEY}
 AllowedIPs = ${PEER_IP}/32
 EOF
+        for ((i=0; i<${#EXTRA_PEER_KEYS[@]}; i++)); do
+            cat <<EOF
+
+[Peer]
+PublicKey = ${EXTRA_PEER_KEYS[$i]}
+AllowedIPs = ${EXTRA_PEER_IPS[$i]}/32
+EOF
+        done
+    } >"$WG_CONF"
     chmod 600 "$WG_CONF"
 }
 
@@ -583,6 +830,7 @@ SSH_PORT=${SSH_PORT}
 WG_SUBNET=${SUBNET_CIDR}
 PUBLIC_IF=${PUBLIC_IF}
 SNAT_DNAT=${SNAT_DNAT}
+ALLOW_PEER_TRAFFIC=${ALLOW_PEER_TRAFFIC}
 SERVER_IP=${SERVER_IP}
 PEER_IP=${PEER_IP}
 PEER_PUBKEY=${PEER_PUBKEY}
@@ -590,6 +838,7 @@ EOF
     chmod 600 "$COMPY_STATE"
     ports_to_canonical >"$COMPY_PORTS_FILE"
     chmod 600 "$COMPY_PORTS_FILE"
+    save_extra_peers_file
 }
 
 do_uninstall() {
@@ -666,10 +915,15 @@ main() {
     validate_ports_against_reserved
     msg "Port list: $(ports_to_canonical)"
 
+    resolve_allow_peer_traffic
+    resolve_extra_peers
+    msg "Allow traffic between peers: ${ALLOW_PEER_TRAFFIC}"
+
     install_packages
     ensure_wg_module
     ensure_ip_forward
     ensure_server_keys
+    reject_extra_peer_server_key
     write_wg_conf
     start_wg
     apply_nft_rules
@@ -686,6 +940,8 @@ main() {
     emit "COMPY_WG_PEER_IP=${PEER_IP}"
     emit "COMPY_WG_SUBNET=${SUBNET_CIDR}"
     emit "COMPY_PUBLIC_IP=${PUBLIC_IP}"
+    emit "COMPY_EXTRA_PEERS=$(extra_peers_emit_value)"
+    emit "COMPY_ALLOW_PEER_TRAFFIC=${ALLOW_PEER_TRAFFIC}"
     msg "=== The Gate VPS setup finished successfully ==="
 }
 

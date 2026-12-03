@@ -654,6 +654,60 @@ compy_parse_result() {
     COMPY_RESULT_PEER_IP="$(awk -F= '/^COMPY_WG_PEER_IP=/{sub(/^[^=]+=/,""); print}' "$out_file" | tail -1)"
     COMPY_RESULT_SUBNET="$(awk -F= '/^COMPY_WG_SUBNET=/{sub(/^[^=]+=/,""); print}' "$out_file" | tail -1)"
     COMPY_RESULT_PUBLIC_IP="$(awk -F= '/^COMPY_PUBLIC_IP=/{sub(/^[^=]+=/,""); print}' "$out_file" | tail -1)"
+    COMPY_RESULT_EXTRA_PEERS="$(awk -F= '/^COMPY_EXTRA_PEERS=/{sub(/^[^=]+=/,""); print}' "$out_file" | tail -1)"
+    COMPY_RESULT_ALLOW_PEER_TRAFFIC="$(awk -F= '/^COMPY_ALLOW_PEER_TRAFFIC=/{sub(/^[^=]+=/,""); print}' "$out_file" | tail -1)"
+}
+
+# Append --allow-peer-traffic and --extra-peer / --clear-extra-peers to the
+# nameref array given as $1, from the saved config-panel settings.
+compy_append_vps_peer_args() {
+    local -n _compy_peer_args=$1
+    local allow raw line count=0
+    allow="$(_compy_setting compy_allow_peer_traffic || true)"
+    [[ "$allow" == "1" ]] || allow=0
+    _compy_peer_args+=(--allow-peer-traffic "$allow")
+    raw="$(_compy_setting compy_extra_peers || true)"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line//$''/}"
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -n "$line" && "$line" != \#* ]] || continue
+        _compy_peer_args+=(--extra-peer "$line")
+        count=$((count + 1))
+    done <<<"$raw"
+    if [[ $count -eq 0 ]]; then
+        _compy_peer_args+=(--clear-extra-peers)
+    fi
+}
+
+# After a successful VPS run, rewrite the panel field as KEY=IP lines so the
+# assigned addresses are visible, and keep the allow-peer-traffic flag in sync.
+_compy_store_extra_peers_from_result() {
+    local allow="${COMPY_RESULT_ALLOW_PEER_TRAFFIC:-}"
+    if [[ "$allow" == "0" || "$allow" == "1" ]]; then
+        _compy_set compy_allow_peer_traffic "$allow"
+    fi
+    local raw="${COMPY_RESULT_EXTRA_PEERS:-}"
+    if [[ -z "$raw" ]]; then
+        _compy_set compy_extra_peers ""
+        return 0
+    fi
+    local out="" item ip key
+    local IFS=','
+    # shellcheck disable=SC2086
+    for item in $raw; do
+        item="${item#"${item%%[![:space:]]*}"}"
+        item="${item%"${item##*[![:space:]]}"}"
+        [[ -n "$item" ]] || continue
+        ip="${item%%:*}"
+        key="${item#*:}"
+        if [[ -n "$out" ]]; then
+            out+=$'
+'
+        fi
+        out+="${key}=${ip}"
+    done
+    _compy_set compy_extra_peers "$out"
 }
 
 compy_run_vps_setup() {
@@ -693,6 +747,7 @@ compy_run_vps_setup() {
     if [[ -n "${COMPY_RESULT_PUBLIC_IP:-}" ]]; then
         _compy_set compy_public_ip "$COMPY_RESULT_PUBLIC_IP"
     fi
+    _compy_store_extra_peers_from_result
 }
 
 # ---------------------------- getters ----------------------------
@@ -843,6 +898,17 @@ get__compy_status() {
     else
         body="The Gate tunnel has not been set up yet, or it is stopped.${mode_s}${wd_s}"
     fi
+    local extra_s allow_s extra_n
+    extra_s="$(_compy_setting compy_extra_peers || true)"
+    allow_s="$(_compy_setting compy_allow_peer_traffic || true)"
+    if [[ -n "$extra_s" ]]; then
+        extra_n="$(printf '%s\n' "$extra_s" | awk 'NF && $1 !~ /^#/' | wc -l | tr -d ' ')"
+        body="${body} Extra peers configured: ${extra_n}."
+    fi
+    if [[ "$allow_s" == "1" ]]; then
+        body="${body} Traffic between peers is allowed on the VPS."
+    fi
+
     if [[ -n "$last" ]]; then
         body="${body}
 
@@ -928,12 +994,15 @@ run__compy_setup_vps() {
     _compy_is_wg_key "$peer_pub" || ynh_die --message="Local WireGuard public key is missing or invalid."
 
     ynh_print_info "Connecting to ${COMPY_USER}@${COMPY_HOST}:${COMPY_SPORT} and running The Gate setup script on the VPS. This can take a few minutes on a fresh Debian image."
-    compy_run_vps_setup \
-        --peer-pubkey "$peer_pub" \
-        --ports "$ports" \
-        --wg-port "$wg_port" \
-        --ssh-port "$COMPY_SPORT" \
+    local setup_args=(
+        --peer-pubkey "$peer_pub"
+        --ports "$ports"
+        --wg-port "$wg_port"
+        --ssh-port "$COMPY_SPORT"
         --wg-subnet "$wg_subnet"
+    )
+    compy_append_vps_peer_args setup_args
+    compy_run_vps_setup "${setup_args[@]}"
 
     local prefixlen
     parsed="$(_compy_second_host "${COMPY_RESULT_SUBNET:-$wg_subnet}")" \
@@ -954,13 +1023,16 @@ run__compy_setup_vps() {
     fi
     # Home is now a verified full tunnel: drop inbound SNAT so YunoHost sees real client IPs.
     ynh_print_info "Tunnel verified. Updating the VPS firewall so visitors' real IPs are visible on your Compy..."
-    if ! compy_run_vps_setup \
-        --peer-pubkey "$peer_pub" \
-        --ports "$ports" \
-        --wg-port "$wg_port" \
-        --ssh-port "$COMPY_SPORT" \
-        --wg-subnet "$wg_subnet" \
-        --no-dnat-snat; then
+    local snat_args=(
+        --peer-pubkey "$peer_pub"
+        --ports "$ports"
+        --wg-port "$wg_port"
+        --ssh-port "$COMPY_SPORT"
+        --wg-subnet "$wg_subnet"
+        --no-dnat-snat
+    )
+    compy_append_vps_peer_args snat_args
+    if ! compy_run_vps_setup "${snat_args[@]}"; then
         ynh_print_err "The Gate tunnel is up, but the VPS could not drop inbound SNAT. Visitor IPs may still appear as the gateway address. You can retry Re-sync ports later. See Tools > Logs for details."
     fi
     _compy_set compy_last_result "ok: full tunnel, public IP $(_compy_setting compy_public_ip || true)"
@@ -982,14 +1054,17 @@ run__compy_resync_ports() {
         snat_flag="--no-dnat-snat"
     fi
     ynh_print_info "Re-syncing ports on ${COMPY_HOST}: $ports (${snat_flag})"
-    compy_run_vps_setup \
-        --peer-pubkey "$peer_pub" \
-        --ports "$ports" \
-        --wg-port "$wg_port" \
-        --ssh-port "$COMPY_SPORT" \
-        --wg-subnet "$wg_subnet" \
+    local resync_args=(
+        --peer-pubkey "$peer_pub"
+        --ports "$ports"
+        --wg-port "$wg_port"
+        --ssh-port "$COMPY_SPORT"
+        --wg-subnet "$wg_subnet"
         "$snat_flag"
-    ynh_print_info "Port list re-applied on the VPS."
+    )
+    compy_append_vps_peer_args resync_args
+    compy_run_vps_setup "${resync_args[@]}"
+    ynh_print_info "Port list and extra peers re-applied on the VPS."
 }
 
 run__compy_test_ports() {
@@ -1151,6 +1226,66 @@ for chunk in raw.split(";"):
             print("Invalid port or range: %s" % tok)
             sys.exit(0)
 ' "${compy_ports:-}"
+}
+
+validate__compy_extra_peers() {
+    python3 -c '
+import re, sys, ipaddress
+raw = sys.argv[1] or ""
+subnet = sys.argv[2] or ""
+key_re = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+spec_re = re.compile(r"^([A-Za-z0-9+/]{43}=)[=\s]+([0-9]{1,3}(?:\.[0-9]{1,3}){3})$")
+seen = set()
+reserved = set()
+if subnet:
+    try:
+        net = ipaddress.ip_network(subnet, strict=False)
+        hosts = list(net.hosts())
+        if len(hosts) >= 2:
+            reserved.add(str(hosts[0]))
+            reserved.add(str(hosts[1]))
+    except Exception:
+        pass
+for line in raw.replace("\r", "").splitlines():
+    line = line.strip()
+    if not line or line.startswith("#"):
+        continue
+    key = None
+    ip = None
+    if key_re.match(line):
+        key = line
+    else:
+        m = spec_re.match(line)
+        if not m:
+            print("Each line must be a WireGuard public key, optionally KEY=IP (the key already ends with =, so it looks like KEY==10.99.0.3)")
+            sys.exit(0)
+        key, ip = m.group(1), m.group(2)
+    if key in seen:
+        print("Duplicate extra peer public key")
+        sys.exit(0)
+    seen.add(key)
+    if ip:
+        try:
+            addr = ipaddress.ip_address(ip)
+        except Exception:
+            print("Not a valid IPv4 address: %s" % ip)
+            sys.exit(0)
+        if addr.version != 4:
+            print("Only IPv4 addresses are supported: %s" % ip)
+            sys.exit(0)
+        if subnet:
+            try:
+                net = ipaddress.ip_network(subnet, strict=False)
+            except Exception:
+                net = None
+            if net is not None:
+                if addr not in net or addr in (net.network_address, net.broadcast_address):
+                    print("IP %s is not a usable host in %s" % (ip, subnet))
+                    sys.exit(0)
+        if ip in reserved:
+            print("IP %s is reserved for the VPS or this Compy" % ip)
+            sys.exit(0)
+' "${compy_extra_peers:-}" "${compy_wg_subnet:-}"
 }
 
 validate__compy_bypass_nets() {
