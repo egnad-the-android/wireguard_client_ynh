@@ -38,7 +38,9 @@ On macOS, `wg-quick` needs bash 4 or newer (`brew install bash`), and `sudo` sho
 The **Mode of this server** setting (top of The Gate page, and an install question) decides what this server does:
 
 - **controller** (default, and what an upgrade keeps): this server manages the VPS over SSH. Normally your Compy. Only one server should be the controller of a Gate at a time.
-- **client**: this server only runs a tunnel from a config written by the controller (an *additional host*). It needs no SSH access to the VPS and never changes it.
+- **client**: this server only runs a tunnel from a config written by the controller (an *additional host*). It needs no SSH access to the VPS and never changes it. The Steps 1 to 5 buttons refuse to run in this mode.
+
+An additional host does not need this app at all: the simplest way to add one is to download its config from the controller and upload it in the official YunoHost WireGuard client app (see *Download the host's config* and *Use the config on the other server* below). Client mode is the alternative when you want The Gate's verification, rollback and watchdog on that server.
 
 ## Additional hosts (more servers, each with its own public IP)
 
@@ -93,20 +95,42 @@ name=web3  public=203.0.113.8 key=AbC...xyz= ip=10.99.0.11 tcp=80,443 udp=51821
 
 Save, then **Re-sync ports**. The field is rewritten with each host's key and tunnel IP. The VPS refuses the same port twice on one IP (your Compy's ports count for the main IP), the VPS SSH port and the WireGuard port. Hosts are stored on the VPS (`/etc/compy/hosts.list`) and kept across re-runs, like extra peers.
 
-### 3. Fetch the host's config
+### 3. Download the host's config
 
-After each Connect / Re-sync (or **Write host configs**), the controller writes `/opt/yunohost/wireguard_client/hosts/NAME.conf` (mode 600). It is a full-tunnel config: `Endpoint` = VPS main IP and WireGuard port, `AllowedIPs = 0.0.0.0/0` (wg-quick's default `Table=auto` keeps the host's connected LAN routes, as on your Compy), `PersistentKeepalive = 25`. If this server generated the key, `PrivateKey` is filled in (the file is then never printed in logs); if you gave `key=`, it holds the placeholder `<PASTE-PRIVATE-KEY-HERE>` and the receiving server fills in its own key on import.
+After each Connect / Re-sync (or **Write host configs**), the controller writes `/opt/yunohost/wireguard_client/hosts/NAME.conf` (root only, mode 600; the folder is created if it is missing). Open **Step 5 — Additional hosts**: below the host list, every host that has a name and a tunnel IP has a **Download NAME.conf** link (reload the page after a Re-sync), and the same text in a **Show the config as text** block in case your browser blocks the download. You must be logged in to the admin: the link is part of the admin configuration page, nothing is published on a web path.
 
-```sh
-sudo cat /opt/yunohost/wireguard_client/hosts/mail2.conf
-sudo scp /opt/yunohost/wireguard_client/hosts/mail2.conf admin@second-server:/tmp/mail2.conf
-```
+The file is a full-tunnel config: `Endpoint` = VPS main IP and WireGuard port, `AllowedIPs = 0.0.0.0/0`, `PersistentKeepalive = 25`, `MTU = 1420`, no `DNS=`, plus `PostUp`/`PostDown` lines (see below). If this server generated the host's key, `PrivateKey` is filled in: treat the file as a secret and delete your downloaded copy afterwards. If you gave `key=` yourself, the file holds the placeholder `<PASTE-PRIVATE-KEY-HERE>` instead; it then only works with The Gate app in client mode on that host (which fills in its own key), not with the official app.
 
-### 4. Install The Gate on the host in client mode
+On the controller's command line the same files are in the hosts folder: `sudo cat /opt/yunohost/wireguard_client/hosts/mail2.conf`.
 
-Either way the tunnel is verified (handshake, tunnel ping, `ip.yunohost.org` returns the host's public IP) and rolled back if that fails. No SSH to the VPS is needed.
+### 4. Use the config on the other server
 
-- **One shot** (the controller generated the key): copy the conf to the host, then
+**Recommended: the official YunoHost "WireGuard client" app on the other server.** The Gate app then stays dedicated to the controller, and the other servers only need the official app:
+
+1. On the other server, install **WireGuard client** from the YunoHost catalog (once).
+2. Open **Apps > WireGuard client > Configuration**. In **List of VPN clients to handle**, add a tag. Use the one shown under the download link: the host name with only letters, digits and `_`, at most 15 characters (for example `mail2`). Click **Save**.
+3. A section for that tag appears. Tick **Enable interface at boot**, choose the downloaded `mail2.conf` under **Configuration file for the interface**, and click **Save** again. The app copies the file as is into its install folder and starts `wireguard_client@mail2`.
+4. Check: `sudo wg show` shows a recent handshake, and `curl -4 https://ip.yunohost.org` prints the host's `public=` address.
+5. Delete the downloaded copy.
+
+What the official app does, from its source (version 1.0.20210914): it does not parse or check the file; the file only has to be detected as plain text (`text/plain`) when uploaded, and `wg-quick up` then runs it as root. The tag becomes the interface name. The app's tag check is not enforced by YunoHost (YunoHost issue 2777), so stick to letters, digits and `_`. There is no verification and no rollback: if the VPS cannot be reached, the server just has no working outbound internet until you stop the tunnel (`sudo systemctl stop wireguard_client@mail2`, which also removes the routes). The Gate app in client mode verifies the tunnel, rolls back, and has a watchdog.
+
+What the downloaded config contains so that the official app needs no extra settings (all of it is tested against wg-quick's own parser and, in a network namespace, against its routing rules):
+
+| in the file | what it does on the other server |
+| --- | --- |
+| `AllowedIPs = 0.0.0.0/0` | all IPv4 internet traffic goes into the tunnel. wg-quick's default `Table=auto` marks its own packets and keeps the server's connected networks (its LAN or provider subnet) local (`suppress_prefixlength 0`). |
+| `PostUp` bypass routes | the official app has no setting for networks that must stay outside the tunnel, so the file adds routes in the main table through the server's normal default gateway for `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10` (CGNAT) and the VPS endpoint `/32`. Only prefixes that have no route yet are added (marked `proto 98`), and `PostDown` removes only those. |
+| `PostUp` reply rules | `ip rule from <each global IPv4 of the server's main interface> lookup main` at priority 9800: replies to connections that arrive on the server's own public IP (SSH, web admin) keep using the normal path, so you do not lock yourself out. New outgoing connections still leave through the VPS. |
+| `PostUp` IPv6 | `ip -6 route replace blackhole default metric 8192` (only wins when the server has no IPv6 default route). IPv6 is not tunnelled: publish no AAAA records, and use `curl -4` for the check; a server with working native IPv6 can still show its own IPv6 address elsewhere. |
+| no `DNS=` | on a YunoHost server `DNS=` needs resolvconf and would replace the server's own resolver. |
+| no `Table`, `PreUp`, `SaveConfig` | not needed. |
+
+So on the other server you do not need to set anything else (no LAN bypass setting exists in the official app, and none is needed). The server must have WireGuard support (in the kernel since 5.6, installed with the official app) and the usual `ip` tool.
+
+**Alternative: The Gate app in client mode** on the other server (keeps the verification, rollback and watchdog). Either way the tunnel must show the host's public IP (`ip.yunohost.org`).
+
+- **One shot** (the controller generated the key): copy the conf to the host (download it, or `sudo cat` it), then
   ```sh
   sudo yunohost app install https://github.com/egnad-the-android/wireguard_client_ynh -a "compy_mode=client&compy_client_conf_path=/root/mail2.conf"
   sudo rm /root/mail2.conf
@@ -139,8 +163,8 @@ Buttons: `sudo yunohost app action run wireguard_client compy.<section>.<button>
 
 | what | command |
 | --- | --- |
-| Re-sync | `sudo yunohost app action run wireguard_client compy.actions.compy_resync_ports` |
-| Connect and set up | `sudo yunohost app action run wireguard_client compy.actions.compy_setup_vps` |
+| Re-sync | `sudo yunohost app action run wireguard_client compy.setup.compy_resync_ports` |
+| Connect and set up | `sudo yunohost app action run wireguard_client compy.setup.compy_setup_vps` |
 | set hosts | `sudo yunohost app config set wireguard_client compy.hosts.compy_hosts -v "name=mail2 public=203.0.113.7 tcp=25,443"` |
 | write host configs | `sudo yunohost app action run wireguard_client compy.hostsbtn.compy_gen_host_confs` |
 | adopt | `sudo yunohost app action run wireguard_client compy.recoverybtn.compy_adopt` |

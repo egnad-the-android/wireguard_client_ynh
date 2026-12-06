@@ -38,7 +38,9 @@ Sur macOS, `wg-quick` exige bash 4 ou plus récent (`brew install bash`), et `su
 Le réglage **Mode de ce serveur** (en haut de la page The Gate, et question d'installation) choisit le rôle de ce serveur :
 
 - **controller** (par défaut, conservé lors d'une mise à jour) : ce serveur gère la VPS via SSH. Normalement votre Compy. Un seul serveur doit être le contrôleur d'une Gate à la fois.
-- **client** : ce serveur utilise seulement un tunnel depuis une configuration écrite par le contrôleur (un *hôte supplémentaire*). Il n'a pas besoin d'accès SSH à la VPS et ne la modifie jamais.
+- **client** : ce serveur utilise seulement un tunnel depuis une configuration écrite par le contrôleur (un *hôte supplémentaire*). Il n'a pas besoin d'accès SSH à la VPS et ne la modifie jamais. Les boutons des étapes 1 à 5 refusent de s'exécuter dans ce mode.
+
+Un hôte supplémentaire n'a pas besoin de cette application : le plus simple est de télécharger sa configuration depuis le contrôleur et de la téléverser dans l'application officielle YunoHost WireGuard client (voir *Télécharger la configuration de l'hôte* et *Utiliser la configuration sur l'autre serveur* plus bas). Le mode client est l'alternative si vous voulez la vérification, le retour arrière et le chien de garde de The Gate sur ce serveur.
 
 ## Hôtes supplémentaires (d'autres serveurs, chacun avec sa propre IP publique)
 
@@ -93,20 +95,42 @@ name=web3  public=203.0.113.8 key=AbC...xyz= ip=10.99.0.11 tcp=80,443 udp=51821
 
 Enregistrez, puis **Resynchroniser les ports**. Le champ est réécrit avec la clé et l'adresse de chaque hôte. La VPS refuse un même port deux fois sur une IP (les ports de votre Compy comptent pour l'IP principale), le port SSH de la VPS et le port WireGuard. Les hôtes sont conservés sur la VPS (`/etc/compy/hosts.list`) d'une exécution à l'autre, comme les pairs supplémentaires.
 
-### 3. Récupérer la configuration de l'hôte
+### 3. Télécharger la configuration de l'hôte
 
-Après chaque Connecter / Resynchroniser (ou **Écrire les configurations des hôtes**), le contrôleur écrit `/opt/yunohost/wireguard_client/hosts/NOM.conf` (mode 600). C'est une configuration tunnel complet : `Endpoint` = IP principale et port WireGuard de la VPS, `AllowedIPs = 0.0.0.0/0` (le `Table=auto` par défaut de wg-quick garde les routes LAN connectées de l'hôte, comme sur votre Compy), `PersistentKeepalive = 25`. Si ce serveur a généré la clé, `PrivateKey` est remplie (le fichier n'est alors jamais affiché dans les journaux) ; si vous avez donné `key=`, elle contient le marqueur `<PASTE-PRIVATE-KEY-HERE>` et le serveur qui l'importe y met sa propre clé.
+Après chaque Connecter / Resynchroniser (ou **Écrire les configurations des hôtes**), le contrôleur écrit `/opt/yunohost/wireguard_client/hosts/NOM.conf` (root uniquement, mode 600 ; le dossier est créé s'il manque). Ouvrez **Étape 5 — Hôtes supplémentaires** : sous la liste, chaque hôte qui a un nom et une IP de tunnel a un lien **Download NOM.conf** (rechargez la page après une resynchronisation), et le même texte dans un bloc **Show the config as text** si votre navigateur bloque le téléchargement. Il faut être connecté à l'administration : le lien fait partie de la page de configuration de l'administration, rien n'est publié sur un chemin web.
 
-```sh
-sudo cat /opt/yunohost/wireguard_client/hosts/mail2.conf
-sudo scp /opt/yunohost/wireguard_client/hosts/mail2.conf admin@second-serveur:/tmp/mail2.conf
-```
+Le fichier est une configuration tunnel complet : `Endpoint` = IP principale et port WireGuard de la VPS, `AllowedIPs = 0.0.0.0/0`, `PersistentKeepalive = 25`, `MTU = 1420`, pas de `DNS=`, plus des lignes `PostUp`/`PostDown` (voir plus bas). Si ce serveur a généré la clé de l'hôte, `PrivateKey` est remplie : traitez le fichier comme un secret et supprimez votre copie téléchargée ensuite. Si vous avez donné `key=` vous-même, le fichier contient le marqueur `<PASTE-PRIVATE-KEY-HERE>` ; il ne fonctionne alors qu'avec The Gate en mode client sur cet hôte (qui y met sa propre clé), pas avec l'application officielle.
 
-### 4. Installer The Gate sur l'hôte en mode client
+En ligne de commande sur le contrôleur, les mêmes fichiers sont dans le dossier des hôtes : `sudo cat /opt/yunohost/wireguard_client/hosts/mail2.conf`.
 
-Dans les deux cas le tunnel est vérifié (handshake, ping dans le tunnel, `ip.yunohost.org` renvoie l'IP publique de l'hôte) et annulé en cas d'échec. Aucun SSH vers la VPS n'est nécessaire.
+### 4. Utiliser la configuration sur l'autre serveur
 
-- **En une fois** (le contrôleur a généré la clé) : copiez le fichier sur l'hôte, puis
+**Recommandé : l'application officielle YunoHost « WireGuard client » sur l'autre serveur.** The Gate reste alors dédiée au contrôleur, et les autres serveurs n'ont besoin que de l'application officielle :
+
+1. Sur l'autre serveur, installez **WireGuard client** depuis le catalogue YunoHost (une fois).
+2. Ouvrez **Applications > WireGuard client > Configuration**. Dans **List of VPN clients to handle**, ajoutez une étiquette. Utilisez celle affichée sous le lien : le nom de l'hôte avec seulement des lettres, chiffres et `_`, 15 caractères au plus (par exemple `mail2`). Cliquez sur **Enregistrer**.
+3. Une section pour cette étiquette apparaît. Cochez **Enable interface at boot**, choisissez le `mail2.conf` téléchargé sous **Configuration file for the interface**, puis **Enregistrer** à nouveau. L'application copie le fichier tel quel dans son dossier et démarre `wireguard_client@mail2`.
+4. Vérifiez : `sudo wg show` montre un handshake récent, et `curl -4 https://ip.yunohost.org` affiche l'adresse `public=` de l'hôte.
+5. Supprimez la copie téléchargée.
+
+Ce que fait l'application officielle, d'après son code (version 1.0.20210914) : elle ne lit ni ne vérifie le fichier ; il doit seulement être détecté comme texte brut (`text/plain`) au téléversement, puis `wg-quick up` l'exécute en root. L'étiquette devient le nom de l'interface. La vérification de l'étiquette n'est pas appliquée par YunoHost (problème YunoHost 2777) : n'utilisez que lettres, chiffres et `_`. Il n'y a ni vérification ni retour arrière : si la VPS est injoignable, le serveur n'a simplement plus d'internet sortant tant que vous n'arrêtez pas le tunnel (`sudo systemctl stop wireguard_client@mail2`, ce qui retire aussi les routes). The Gate en mode client vérifie le tunnel, annule en cas d'échec et a un chien de garde.
+
+Ce que contient la configuration téléchargée pour que l'application officielle n'ait aucun réglage supplémentaire (le tout est testé avec l'analyseur de wg-quick et, dans un espace de noms réseau, avec ses règles de routage) :
+
+| dans le fichier | effet sur l'autre serveur |
+| --- | --- |
+| `AllowedIPs = 0.0.0.0/0` | tout le trafic internet IPv4 passe par le tunnel. Le `Table=auto` par défaut de wg-quick marque ses propres paquets et garde les réseaux connectés du serveur (son LAN ou le sous-réseau du fournisseur) en local (`suppress_prefixlength 0`). |
+| routes de contournement dans `PostUp` | l'application officielle n'a aucun réglage pour les réseaux qui restent hors du tunnel, donc le fichier ajoute des routes dans la table principale par la passerelle par défaut habituelle pour `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10` (CGNAT) et le `/32` du point d'accès de la VPS. Seuls les préfixes sans route sont ajoutés (marqués `proto 98`), et `PostDown` ne retire que ceux-là. |
+| règles de réponse dans `PostUp` | `ip rule from <chaque IPv4 globale de l'interface principale> lookup main` à la priorité 9800 : les réponses aux connexions qui arrivent sur l'IP publique propre du serveur (SSH, administration web) gardent le chemin normal, donc vous ne vous enfermez pas dehors. Les nouvelles connexions sortantes passent par la VPS. |
+| IPv6 dans `PostUp` | `ip -6 route replace blackhole default metric 8192` (n'agit que si le serveur n'a pas de route IPv6 par défaut). L'IPv6 n'est pas tunnelisée : ne publiez pas d'AAAA et utilisez `curl -4` pour le test ; un serveur avec de l'IPv6 native peut encore afficher sa propre adresse IPv6 ailleurs. |
+| pas de `DNS=` | sur un serveur YunoHost, `DNS=` demande resolvconf et remplacerait le résolveur du serveur. |
+| pas de `Table`, `PreUp`, `SaveConfig` | inutiles. |
+
+Vous n'avez donc rien d'autre à régler sur l'autre serveur (l'application officielle n'a pas de réglage de contournement du LAN, et il n'en faut pas). Le serveur doit gérer WireGuard (dans le noyau depuis 5.6, installé avec l'application officielle) et avoir l'outil `ip`.
+
+**Alternative : The Gate en mode client** sur l'autre serveur (garde la vérification, le retour arrière et le chien de garde). Dans les deux cas le tunnel doit montrer l'IP publique de l'hôte (`ip.yunohost.org`).
+
+- **En une fois** (le contrôleur a généré la clé) : copiez le fichier sur l'hôte (téléchargement ou `sudo cat`), puis
   ```sh
   sudo yunohost app install https://github.com/egnad-the-android/wireguard_client_ynh -a "compy_mode=client&compy_client_conf_path=/root/mail2.conf"
   sudo rm /root/mail2.conf
@@ -139,8 +163,8 @@ Boutons : `sudo yunohost app action run wireguard_client compy.<section>.<bouton
 
 | action | commande |
 | --- | --- |
-| Resynchroniser | `sudo yunohost app action run wireguard_client compy.actions.compy_resync_ports` |
-| Connecter et configurer | `sudo yunohost app action run wireguard_client compy.actions.compy_setup_vps` |
+| Resynchroniser | `sudo yunohost app action run wireguard_client compy.setup.compy_resync_ports` |
+| Connecter et configurer | `sudo yunohost app action run wireguard_client compy.setup.compy_setup_vps` |
 | définir les hôtes | `sudo yunohost app config set wireguard_client compy.hosts.compy_hosts -v "name=mail2 public=203.0.113.7 tcp=25,443"` |
 | écrire les configurations des hôtes | `sudo yunohost app action run wireguard_client compy.hostsbtn.compy_gen_host_confs` |
 | adopter | `sudo yunohost app action run wireguard_client compy.recoverybtn.compy_adopt` |
