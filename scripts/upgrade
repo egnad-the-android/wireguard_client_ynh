@@ -22,6 +22,11 @@ compy_install_files
 compy_ensure_ssh_key
 compy_secure_conf_files
 compy_regen_config_panel
+# Rewrite the per-host client configs in the current format (controller only;
+# the VPS and the live tunnel are not touched). Never fails the upgrade.
+if [[ "$(compy_mode)" == "controller" ]]; then
+    compy_write_host_confs || true
+fi
 
 #=================================================
 # REAPPLY SYSTEM CONFIGURATION
@@ -37,4 +42,4 @@ systemctl daemon-reload
 #=================================================
 
 ynh_script_progression "Upgrade of $app completed"
-ynh_print_info "The Gate gate3: this server stays the controller (Mode = controller). The live tunnel config is not rewritten and the VPS is not touched by the upgrade. Click Re-sync ports once: the VPS then forwards your ports only for its main public IP (needed before adding Additional hosts) and saves the full state for recovery. An empty Extra peers or Additional hosts field no longer wipes the VPS list until this server has synced it. If an old action log is stuck, run: sudo systemctl restart yunohost-api"
+ynh_print_info "The Gate gate3: this server stays the controller (Mode = controller). The live tunnel config is not rewritten and the VPS is not touched by the upgrade; the host configs under the app folder are rewritten in the new format (download them again from Step 5). Click Re-sync ports once: the VPS then forwards your ports only for its main public IP (needed before adding Additional hosts) and saves the full state for recovery. An empty Extra peers or Additional hosts field no longer wipes the VPS list until this server has synced it. If an old action log is stuck, run: sudo systemctl restart yunohost-api"

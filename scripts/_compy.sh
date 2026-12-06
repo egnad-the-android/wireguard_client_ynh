@@ -1669,6 +1669,15 @@ _compy_host_field() {
     return 0
 }
 
+# The folder of per-host client configs and keys: root only. Created on
+# demand so Write host configs works on installs that never had it.
+_compy_ensure_hosts_dir() {
+    _compy_paths
+    mkdir -p "$COMPY_HOSTS_DIR"
+    chmod 700 "$COMPY_HOSTS_DIR"
+    chown root:root "$COMPY_HOSTS_DIR" 2>/dev/null || true
+}
+
 # Make sure host NAME has a keypair under $install_dir/hosts; print its pubkey.
 compy_host_ensure_key() {
     _compy_paths
@@ -1725,6 +1734,7 @@ compy_append_vps_host_args() {
 # (key files are kept so a re-added host keeps its key).
 compy_write_host_confs() {
     _compy_paths
+    _compy_ensure_hosts_dir
     local lines server_pub main port server_ip subnet
     lines="$(_compy_setting compy_hosts || true)"
     server_pub="$(_compy_setting compy_server_pubkey || true)"
@@ -1743,9 +1753,6 @@ compy_write_host_confs() {
         ynh_print_warn "Host configs not written yet: run Connect and set up (or Re-sync, or Adopt) first so the VPS key and address are known."
         return 0
     fi
-    mkdir -p "$COMPY_HOSTS_DIR"
-    chmod 700 "$COMPY_HOSTS_DIR"
-    chown root:root "$COMPY_HOSTS_DIR" 2>/dev/null || true
     local report line
     report="$(python3 - "$COMPY_HOSTS_DIR" "$server_pub" "$main" "$port" "$server_ip" "$subnet" "$lines" <<'PY'
 import ipaddress, os, sys
@@ -1754,6 +1761,14 @@ net = ipaddress.ip_network(subnet, strict=False)
 if not server_ip:
     server_ip = str(next(net.hosts()))
 PLACEHOLDER = "<PASTE-PRIVATE-KEY-HERE>"
+# wg-quick runs each PostUp/PostDown line with `eval` (after replacing %i by
+# the interface name) and treats a # as a comment start, so these lines use
+# neither. Routes this config adds carry `proto 98` and rules priority 9800,
+# so PostDown removes only what PostUp added.
+BYPASS = "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10"
+HOOKS = r"""PostUp = set -- $(ip -4 route show table main default | awk '$1=="default"{v="";d="";for(i=2;i<=NF;i++){if($i=="via")v=$(i+1);if($i=="dev")d=$(i+1)};if(d!=""&&d!="%i"){if(v=="")v="-";print v,d;exit}}'); if [ -n "$2" ]; then U="dev $2"; [ "$1" = - ] || U="via $1 dev $2"; for n in @@EP@@/32 @@NETS@@; do [ -n "$(ip -4 route show table main exact $n)" ] || ip -4 route add $n $U table main proto 98 || true; done; for a in $(ip -4 -o addr show dev $2 scope global | awk '{split($4,x,"/");print x[1]}'); do [ -n "$(ip -4 rule show | grep "^9800:.*from $a lookup main")" ] || ip -4 rule add from $a/32 lookup main priority 9800 || true; done; fi; ip -6 route replace blackhole default metric 8192 || true; true
+PostDown = ip -4 route show table main proto 98 | awk '{print $1}' | while read -r n; do ip -4 route del $n table main proto 98 || true; done; while ip -4 rule del priority 9800 2>/dev/null; do :; done; ip -6 route del blackhole default metric 8192 2>/dev/null || true; true
+"""
 keep = set()
 for line in lines.replace("\r", "").splitlines():
     line = line.split("#", 1)[0].strip()
@@ -1783,15 +1798,16 @@ for line in lines.replace("\r", "").splitlines():
 #
 # Full tunnel (IPv4): all internet traffic of this host leaves the VPS from
 # {pub}; ports listed for this host on the controller are forwarded to it.
-# AllowedIPs = 0.0.0.0/0 with wg-quick's default Table=auto keeps the host's
-# connected LAN routes (suppress_prefixlength 0), the same way the home Compy
-# does. The Gate app in client mode adds its LAN/CGNAT bypass routes and the
-# IPv6 blackhole on import. Do not add DNS= on a YunoHost server.
+# Works as is in the official YunoHost WireGuard client app (upload it there
+# after adding a tag) and in wg-quick. The PostUp/PostDown lines keep LAN,
+# private and CGNAT networks, the VPS endpoint and replies to connections
+# arriving on this host's own public IP outside the tunnel. No DNS= line on
+# purpose (it needs resolvconf and would replace the YunoHost resolver).
 {hint}[Interface]
 Address = {ip}/{prefix}
 PrivateKey = {priv}
 MTU = 1420
-
+{hooks}
 [Peer]
 PublicKey = {server_pub}
 Endpoint = {main}:{port}
@@ -1800,7 +1816,8 @@ PersistentKeepalive = 25
 """.format(name=name, pub=pub, server_ip=server_ip, subnet=str(net), key=key,
            ip=ip, prefix=net.prefixlen, priv=priv, server_pub=server_pub,
            main=main, port=port,
-           hint="" if filled else "# PrivateKey: import this file with The Gate app in client mode on the\n# host whose WireGuard public key is the Gate-Host-Public-Key above; the\n# app fills in that server's own private key.\n")
+           hooks=HOOKS.replace("@@EP@@", main).replace("@@NETS@@", BYPASS),
+           hint="" if filled else "# PrivateKey: this file has no private key (you gave this host's own public\n# key). Import it with The Gate app in client mode on that host; the app\n# fills in the host's private key. The official WireGuard client app cannot\n# use it as is.\n")
     path = os.path.join(hdir, name + ".conf")
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -1825,6 +1842,7 @@ PY
 run__compy_gen_host_confs() {
     _compy_require_controller
     _compy_paths
+    _compy_ensure_hosts_dir
     [[ -n "$(_compy_setting compy_hosts || true)" ]] || ynh_die --message="No additional hosts are configured."
     COMPY_HOST_CONF_REPORT=""
     compy_write_host_confs
@@ -1839,10 +1857,76 @@ run__compy_gen_host_confs() {
                 ynh_print_info "$l"
             done <"$path"
         else
-            ynh_print_info "$path contains the private key generated for host $name; it is not printed. Copy it with: sudo cat $path"
+            ynh_print_info "$path written for host $name (it contains the private key generated for it; not printed here)."
         fi
     done <<<"${COMPY_HOST_CONF_REPORT:-}"
-    ynh_print_info "Copy a host's file to that server (for example with scp to /root/), then install The Gate there in client mode with the path, or paste it on its The Gate page. Delete the copy afterwards."
+    ynh_print_info "Reload this page: the Download link of each host is in Step 5. Upload that file on the other server in the official YunoHost WireGuard client app (or import it with this app in client mode). Delete your copy afterwards."
+}
+
+# Download links for the per-host configs (Step 5). The alert text is
+# markdown rendered by the admin page; each host gets an <a download> link
+# with the config as a data: URL (no extra web path, no public file), plus the
+# same text in a collapsible block as a fallback. The page is only served to a
+# logged-in admin. The files hold private keys: nothing here is logged.
+get__compy_host_downloads() {
+    _compy_paths
+    _compy_xtrace_off
+    local lines
+    lines="$(_compy_setting compy_hosts || true)"
+    python3 - "$COMPY_HOSTS_DIR" "$lines" <<'PY'
+import base64, html, os, re, sys
+hdir, lines = sys.argv[1], sys.argv[2]
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")
+PLACEHOLDER = "<PASTE-PRIVATE-KEY-HERE>"
+style = "info"
+out = []
+hosts = []
+for line in lines.replace("\r", "").splitlines():
+    line = line.split("#", 1)[0].strip()
+    if not line:
+        continue
+    h = dict(t.split("=", 1) for t in line.split() if "=" in t)
+    hosts.append(h)
+if not hosts:
+    out.append("No additional host yet. Add a line above, Save, then click Re-sync ports. A download link for each host appears here once it has a tunnel IP.")
+else:
+    out.append("**Download the config of a host, then upload it on that server** in the official YunoHost WireGuard client app: Apps > WireGuard client > Configuration, add a tag (letters, digits and `_`, at most 15, for example the one shown below), Save, choose the downloaded file, Save. The file contains a private key: keep it private and delete your copy afterwards.")
+    for h in hosts:
+        name, ip, pub = h.get("name", ""), h.get("ip", ""), h.get("public", "")
+        if not NAME.match(name):
+            out.append("### (invalid host name)\nThis line has no valid `name=`.")
+            style = "warning"
+            continue
+        tag = re.sub(r"[^A-Za-z0-9_]", "_", name)[:15]
+        out.append("### %s" % html.escape(name))
+        if not ip:
+            out.append("Waiting for a tunnel IP: click Save, then Re-sync ports in Step 4.")
+            continue
+        path = os.path.join(hdir, name + ".conf")
+        try:
+            text = open(path, encoding="utf-8").read()
+        except OSError:
+            out.append("Public IP %s, tunnel IP %s. The config file is not written yet: click Write host configs (just below), then reload this page." % (html.escape(pub), html.escape(ip)))
+            continue
+        if not re.search(r"^Address *= *%s/" % re.escape(ip), text, re.M):
+            out.append("The saved config does not match this line any more (tunnel IP changed). Click Write host configs, then reload this page.")
+            style = "warning"
+            continue
+        b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        placeholder = PLACEHOLDER in text
+        if placeholder:
+            style = "warning"
+            out.append("Public IP %s, tunnel IP %s. **This config has no private key**: this server does not hold the private key of the key= on this host's line (you gave your own public key, or the key file is gone). Use it only with The Gate app in client mode on that host. The official WireGuard client app cannot use it as is; to use it, clear the `key=` field of this host, Save, Re-sync ports, and download again." % (html.escape(pub), html.escape(ip)))
+        else:
+            out.append("Public IP %s, tunnel IP %s. Tag to use on the other server: `%s`." % (html.escape(pub), html.escape(ip), tag))
+        out.append('<a download="%s.conf" href="data:text/plain;charset=utf-8;base64,%s">Download %s.conf</a>' % (name, b64, html.escape(name)))
+        out.append("<details><summary>Show the config as text</summary>\n<pre>%s</pre>\n</details>" % html.escape(text))
+body = "\n\n".join(out)
+sys.stdout.write("style: %s\nask:\n  en: |\n" % style)
+for l in body.split("\n"):
+    sys.stdout.write("    %s\n" % l)
+PY
+    _compy_xtrace_restore
 }
 
 # ---------------------------- client (import) mode ----------------------------

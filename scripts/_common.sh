@@ -83,7 +83,11 @@ _compy_setting_absent() {
 # when non-empty; an empty list stays "not synced" so the first gate3 run
 # keeps whatever the VPS has saved.
 compy_migrate_gate3_settings() {
-    if _compy_setting_absent compy_mode; then
+    # compy_mode is a real panel option and must always hold a valid value:
+    # set it when it is missing, empty or anything else than controller/client.
+    local cur_mode
+    cur_mode="$(ynh_app_setting_get --key=compy_mode 2>/dev/null || true)"
+    if [[ "$cur_mode" != "controller" && "$cur_mode" != "client" ]]; then
         local mode="${compy_mode:-controller}"
         [[ "$mode" == "client" ]] || mode="controller"
         ynh_app_setting_set --key=compy_mode --value="$mode"
@@ -114,6 +118,10 @@ compy_install_files() {
     local pkg
     pkg="$(compy_pkg_dir)"
     mkdir -p "$install_dir"
+    # Folder of the per-host client configs (private keys): root only.
+    mkdir -p "$install_dir/hosts"
+    chmod 700 "$install_dir/hosts"
+    chown root:root "$install_dir/hosts" 2>/dev/null || true
     if [[ -f "$pkg/conf/vps_setup.sh" ]]; then
         cp "$pkg/conf/vps_setup.sh" "$install_dir/vps_setup.sh"
         chmod 755 "$install_dir/vps_setup.sh"
