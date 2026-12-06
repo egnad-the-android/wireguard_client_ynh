@@ -1678,24 +1678,48 @@ _compy_ensure_hosts_dir() {
     chown root:root "$COMPY_HOSTS_DIR" 2>/dev/null || true
 }
 
-# Make sure host NAME has a keypair under $install_dir/hosts; print its pubkey.
-compy_host_ensure_key() {
-    _compy_paths
+# Write (or refresh) the .pub file for NAME from its .key; print the pubkey.
+# The private key is never printed. Returns 1 if there is no key file.
+_compy_host_pubkey() {
+    _compy_ensure_hosts_dir
     local name="$1" key pub
-    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$ ]] || return 1
-    mkdir -p "$COMPY_HOSTS_DIR"
-    chmod 700 "$COMPY_HOSTS_DIR"
     key="$COMPY_HOSTS_DIR/$name.key"
     pub="$COMPY_HOSTS_DIR/$name.pub"
-    if [[ ! -s "$key" ]]; then
-        (umask 077 && wg genkey >"$key")
-        ynh_print_info "Generated a WireGuard keypair for host $name (the private key stays in $key and is only written into $COMPY_HOSTS_DIR/$name.conf)."
-    fi
+    [[ -s "$key" ]] || return 1
     chmod 600 "$key"
     wg pubkey <"$key" >"$pub"
     chmod 644 "$pub"
     chown root:root "$key" "$pub" 2>/dev/null || true
     tr -d '\n' <"$pub"
+}
+
+# Always generate a new keypair for NAME (overwrites an existing one). Print pubkey.
+# Used when the host line has no key= and we are talking to the VPS (Re-sync /
+# Connect): clearing key= is how an admin rotates a key the controller no longer
+# has. The private key stays in $install_dir/hosts/NAME.key (600, root only).
+compy_host_generate_key() {
+    _compy_ensure_hosts_dir
+    local name="$1" key
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$ ]] || return 1
+    key="$COMPY_HOSTS_DIR/$name.key"
+    (umask 077 && wg genkey >"$key")
+    chmod 600 "$key"
+    ynh_print_info "Generated a WireGuard keypair for host $name (the private key stays in $key and is only written into $COMPY_HOSTS_DIR/$name.conf)."
+    _compy_host_pubkey "$name"
+}
+
+# Reuse the stored keypair if it exists, otherwise generate one. Print pubkey.
+# Used by Write host configs when the line has no key= so a first Write (before
+# Re-sync) produces a working conf, and a later Re-sync can see that pubkey.
+compy_host_ensure_key() {
+    _compy_paths
+    local name="$1"
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$ ]] || return 1
+    if _compy_host_pubkey "$name" >/dev/null; then
+        _compy_host_pubkey "$name"
+        return 0
+    fi
+    compy_host_generate_key "$name"
 }
 
 # Append --host / --clear-hosts to the nameref array $1.
@@ -1710,8 +1734,12 @@ compy_append_vps_host_args() {
         [[ -n "$line" ]] || continue
         name="$(_compy_host_field "$line" name)"
         key="$(_compy_host_field "$line" key)"
+        # No key= means "this controller owns the key": generate a fresh
+        # keypair (a rotation if one already existed) and put the new pubkey
+        # on the line sent to the VPS. After success the panel is rewritten
+        # with key=<pubkey>, so a later Re-sync without a change keeps it.
         if [[ -z "$key" ]]; then
-            key="$(compy_host_ensure_key "$name")" || ynh_die --message="Could not create a WireGuard key for host $name"
+            key="$(compy_host_generate_key "$name")" || ynh_die --message="Could not create a WireGuard key for host $name"
             _compy_is_wg_key "$key" || ynh_die --message="Generated key for host $name looks invalid"
             line="${line/ key= / key=${key} }"
         fi
@@ -1727,14 +1755,71 @@ compy_append_vps_host_args() {
     fi
 }
 
+# Fill in key= on a normalized host line (the line always has " key= ").
+_compy_line_set_key() {
+    local line="$1" key="$2"
+    printf '%s' "${line/ key= / key=${key} }"
+}
+
+# If a host line has no key=, persist a keypair and write key=<pubkey> back
+# into the panel: reuse a stored key if we have one (so Write before Re-sync
+# and Re-sync itself agree), otherwise generate. Does not rotate: rotation
+# is Re-sync/Connect when the admin has cleared key=.
+_compy_prepare_generated_host_keys() {
+    local raw lines line name key pub out="" changed=0
+    raw="$(_compy_setting compy_hosts || true)"
+    [[ -n "$raw" ]] || return 0
+    if ! lines="$(_compy_hosts_py normalize "$raw" "$(_compy_setting compy_wg_subnet || true)")"; then
+        return 0
+    fi
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        name="$(_compy_host_field "$line" name)"
+        key="$(_compy_host_field "$line" key)"
+        if [[ -z "$key" ]]; then
+            key="$(compy_host_ensure_key "$name")" || {
+                ynh_print_warn "Could not create a WireGuard key for host $name"
+                out+="$line"$'
+'
+                continue
+            }
+            _compy_is_wg_key "$key" || {
+                ynh_print_warn "Generated key for host $name looks invalid"
+                out+="$line"$'
+'
+                continue
+            }
+            line="$(_compy_line_set_key "$line" "$key")"
+            changed=1
+        fi
+        out+="$line"$'
+'
+    done <<<"$lines"
+    if [[ "$changed" -eq 1 ]]; then
+        out="${out%$'
+'}"
+        _compy_set compy_hosts "$out"
+    fi
+}
+
 # Write $install_dir/hosts/NAME.conf (600) for every host in compy_hosts.
-# PrivateKey is filled only when this server generated the host key;
-# otherwise it is a placeholder the receiving server fills on import.
+# PrivateKey is filled when this server has a stored keypair whose pubkey
+# matches key= (including after Re-sync rewrites the line with that pubkey),
+# or when key= is empty and we just generated or reused a stored key.
+# Only a key= that is not this server's stored key gets a placeholder.
 # Prints nothing secret. Removes confs of hosts that are no longer listed
 # (key files are kept so a re-added host keeps its key).
 compy_write_host_confs() {
     _compy_paths
     _compy_ensure_hosts_dir
+    _compy_prepare_generated_host_keys
+    # Refresh .pub from each .key so the writer can match key= without
+    # depending on a leftover or missing .pub file.
+    local _hk
+    for _hk in "$COMPY_HOSTS_DIR"/*.key; do
+        [[ -f "$_hk" ]] || continue
+        _compy_host_pubkey "$(basename "$_hk" .key)" >/dev/null || true
+    done
     local lines server_pub main port server_ip subnet
     lines="$(_compy_setting compy_hosts || true)"
     server_pub="$(_compy_setting compy_server_pubkey || true)"
@@ -1783,9 +1868,19 @@ for line in lines.replace("\r", "").splitlines():
     priv = PLACEHOLDER
     kfile = os.path.join(hdir, name + ".key")
     pfile = os.path.join(hdir, name + ".pub")
+    stored_pub = ""
     try:
-        if key and open(pfile).read().strip() == key:
-            priv = open(kfile).read().strip()
+        stored_priv = open(kfile).read().strip()
+        if stored_priv:
+            try:
+                stored_pub = open(pfile).read().strip()
+            except OSError:
+                stored_pub = ""
+            # A stored private key wins when the line has no key= or when
+            # key= is exactly that key's pubkey (the usual post-Re-sync
+            # rewrite). A different key= is a foreign pubkey.
+            if (not key) or (stored_pub and stored_pub == key):
+                priv = stored_priv
     except OSError:
         pass
     filled = priv != PLACEHOLDER
@@ -1817,7 +1912,7 @@ PersistentKeepalive = 25
            ip=ip, prefix=net.prefixlen, priv=priv, server_pub=server_pub,
            main=main, port=port,
            hooks=HOOKS.replace("@@EP@@", main).replace("@@NETS@@", BYPASS),
-           hint="" if filled else "# PrivateKey: this file has no private key (you gave this host's own public\n# key). Import it with The Gate app in client mode on that host; the app\n# fills in the host's private key. The official WireGuard client app cannot\n# use it as is.\n")
+           hint="" if filled else "# PrivateKey: PLACEHOLDER — this file has no private key and will be rejected\n# by wg-quick and by the official YunoHost WireGuard client app. This server\n# does not have a stored keypair that matches key= on this host's line. To\n# have the controller generate one: remove key= from the line, Save, click\n# Re-sync ports, reload this page and download again. Or import this file\n# with The Gate app in client mode on the host that already has this public key.\n")
     path = os.path.join(hdir, name + ".conf")
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -1852,7 +1947,8 @@ run__compy_gen_host_confs() {
         read -r _ name path kind <<<"$line"
         if [[ "$kind" == "placeholder" ]]; then
             # No secret inside: safe to show in the log.
-            ynh_print_info "----- $path (no private key inside; import it on host $name) -----"
+            ynh_print_warn "Host $name: $path has no private key (placeholder). The official WireGuard client app will reject it. To have this controller generate a key: remove key= from that host's line, Save, click Re-sync ports, then reload the page and download."
+            ynh_print_info "----- $path (no private key inside; only for The Gate in client mode on host $name) -----"
             while IFS= read -r l; do
                 ynh_print_info "$l"
             done <"$path"
@@ -1912,15 +2008,19 @@ else:
             out.append("The saved config does not match this line any more (tunnel IP changed). Click Write host configs, then reload this page.")
             style = "warning"
             continue
-        b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
         placeholder = PLACEHOLDER in text
+        b64 = "" if placeholder else base64.b64encode(text.encode("utf-8")).decode("ascii")
         if placeholder:
             style = "warning"
-            out.append("Public IP %s, tunnel IP %s. **This config has no private key**: this server does not hold the private key of the key= on this host's line (you gave your own public key, or the key file is gone). Use it only with The Gate app in client mode on that host. The official WireGuard client app cannot use it as is; to use it, clear the `key=` field of this host, Save, Re-sync ports, and download again." % (html.escape(pub), html.escape(ip)))
+            out.append("Public IP %s, tunnel IP %s." % (html.escape(pub), html.escape(ip)))
+            out.append("**This config has no private key and cannot be used in the official YunoHost WireGuard client app.** wg-quick would reject it with: Key is not the correct length or format: <PASTE-PRIVATE-KEY-HERE>. There is no Download link for that reason.")
+            out.append("If you wanted this controller to generate the key (the usual case: the host line has no `key=`, or you want to replace a key this server no longer has): delete the `key=...` token from this host's line if it is there, click Save, click **Re-sync ports**, then reload this page. A Download link with a working private key will appear. Re-upload that file on the other server.")
+            out.append("If this `key=` is really the other server's own WireGuard public key, do not download this file for the official app: install The Gate there in client mode and import the text below.")
+            out.append("<details><summary>Show the incomplete config as text (not for the official app)</summary>\n<pre>%s</pre>\n</details>" % html.escape(text))
         else:
             out.append("Public IP %s, tunnel IP %s. Tag to use on the other server: `%s`." % (html.escape(pub), html.escape(ip), tag))
-        out.append('<a download="%s.conf" href="data:text/plain;charset=utf-8;base64,%s">Download %s.conf</a>' % (name, b64, html.escape(name)))
-        out.append("<details><summary>Show the config as text</summary>\n<pre>%s</pre>\n</details>" % html.escape(text))
+            out.append('<a download="%s.conf" href="data:text/plain;charset=utf-8;base64,%s">Download %s.conf</a>' % (name, b64, html.escape(name)))
+            out.append("<details><summary>Show the config as text</summary>\n<pre>%s</pre>\n</details>" % html.escape(text))
 body = "\n\n".join(out)
 sys.stdout.write("style: %s\nask:\n  en: |\n" % style)
 for l in body.split("\n"):
