@@ -7,7 +7,7 @@ name = "The Gate"
 description.en = "The Gate: give your Compy (YunoHost server) a public IP through a cheap VPS, or connect to VPNs as a client"
 description.fr = "The Gate : donnez une IP publique à votre Compy (serveur YunoHost) via une VPS bon marché, ou connectez-vous à des VPN en tant que client"
 
-version = "1.0.20210914+gate2~ynh1"
+version = "1.0.20210914+gate3~ynh1"
 
 maintainers = ["tituspijean", "egnad-the-android"]
 
@@ -31,6 +31,22 @@ ram.build = "50M"
 ram.runtime = "50M"
 
 [install]
+    [install.compy_mode]
+    ask.en = "Mode of The Gate on this server"
+    ask.fr = "Mode de The Gate sur ce serveur"
+    help.en = "controller: this server manages the VPS over SSH (your Compy, or a server taking over an existing Gate). client: this server only runs a tunnel from a config written by the controller (an additional host); it never touches the VPS."
+    help.fr = "controller : ce serveur gère la VPS via SSH (votre Compy, ou un serveur qui reprend une Gate existante). client : ce serveur utilise seulement un tunnel depuis une configuration écrite par le contrôleur (hôte supplémentaire) ; il ne modifie jamais la VPS."
+    type = "select"
+    choices = ["controller", "client"]
+    default = "controller"
+
+    [install.compy_client_conf_path]
+    ask.en = "Client mode only: path of the host config file to import (optional)"
+    ask.fr = "Mode client uniquement : chemin du fichier de configuration d'hôte à importer (facultatif)"
+    help.en = "Absolute path on this server, for example /root/mail2.conf. Leave empty to import later from The Gate page."
+    help.fr = "Chemin absolu sur ce serveur, par exemple /root/mail2.conf. Laissez vide pour importer plus tard depuis la page The Gate."
+    type = "string"
+    optional = true
 
 [resources]
     [resources.system_user]

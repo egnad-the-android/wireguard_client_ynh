@@ -37,4 +37,4 @@ systemctl daemon-reload
 #=================================================
 
 ynh_script_progression "Upgrade of $app completed"
-ynh_print_info "The Gate: if the tunnel is already up, open The Gate page, Save any extra peer keys and the 'Allow traffic between peers' option, then click Re-sync ports so the VPS applies them (and the ICMP ping fix). The live tunnel config is not rewritten. If you already added a peer by hand on the VPS, paste its public key in Extra peers before Re-sync, or that peer will be removed. If an old action log is stuck, run: sudo systemctl restart yunohost-api"
+ynh_print_info "The Gate gate3: this server stays the controller (Mode = controller). The live tunnel config is not rewritten and the VPS is not touched by the upgrade. Click Re-sync ports once: the VPS then forwards your ports only for its main public IP (needed before adding Additional hosts) and saves the full state for recovery. An empty Extra peers or Additional hosts field no longer wipes the VPS list until this server has synced it. If an old action log is stuck, run: sudo systemctl restart yunohost-api"
