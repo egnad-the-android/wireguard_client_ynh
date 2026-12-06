@@ -37,8 +37,8 @@ The Advanced interfaces page from upstream is still there, for uploading ordinar
 
 ### More servers and recovery (gate3)
 
-- **Additional hosts**: the controller (your Compy) can give other servers their own extra public IPv4 on the same VPS (for example OVH Additional IPs), each with its own forwarded ports and outbound address, and writes a drop-in WireGuard® config for each.
-- **Client mode**: on another YunoHost server, install this app in client mode and import that config (file path or paste). It sets up the same verified full tunnel as your Compy, with no SSH to the VPS and no change on the VPS.
+- **Additional hosts**: the controller (your Compy) can give other servers their own extra public IPv4 on the same VPS (for example OVH Additional IPs), each with its own forwarded ports and outbound address, and makes a drop-in WireGuard® config for each. **Download** it from the controller's page (Step 5) and upload it on the other server in the official YunoHost *WireGuard client* app (add a tag, choose the file, Save). That server then needs no shell work and does not need this app.
+- **Client mode** (alternative): on another YunoHost server, install this app in client mode and import that config (file path or paste). It sets up the same verified full tunnel as your Compy, with a watchdog, with no SSH to the VPS and no change on the VPS.
 - **Recovery**: the VPS keeps the full state in `/etc/compy`. Any YunoHost server with this app can **Adopt existing Gate** (read-only), keep managing it, and optionally take over as home peer.
 
 Details, the host line format, the VPS IP configuration and the command line are in [doc/ADMIN.md](doc/ADMIN.md).
@@ -48,6 +48,10 @@ If a button fails, the panel may only show "Failed to run action". The details a
 Removing the app does not uninstall the VPS side. To tear The Gate down later, run the setup script on the VPS with `--uninstall` while you still have SSH access.
 
 ## Changelog
+
+### 1.0.20210914+gate3~ynh2
+
+Fixes the `KeyError: 'compy_mode'` (HTTP 500) that every Controller/Client button raised in the admin on gate3~ynh1, including **Write host configs**: section-level visibility expressions referenced `compy_mode`, which YunoHost does not load when it runs a single action. The panel no longer uses any visibility expression, `compy_mode` is a normal option that always has a value (an upgrade also repairs an empty or invalid one), and the section called `actions` (a name reserved by YunoHost) is now `setup` (`compy.setup.compy_setup_vps` and so on). **Write host configs** creates the hosts folder itself. New: **Download NAME.conf** links in Step 5, and host configs that work as is in the official YunoHost WireGuard client app (bypass routes, reply rules and IPv6 blackhole inside the file, no DNS line). The VPS address is no longer a required field, so a client-mode server can Save the page. See [doc/ADMIN.md](doc/ADMIN.md). Upgrade with `sudo yunohost app upgrade wireguard_client -u https://github.com/egnad-the-android/wireguard_client_ynh/tree/gate3-controller`. The upgrade rewrites existing host configs in the new format (reload the page to download them again).
 
 ### 1.0.20210914+gate3~ynh1
 

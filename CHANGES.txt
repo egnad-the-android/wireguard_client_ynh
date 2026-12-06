@@ -1,6 +1,75 @@
 # The Gate (fork of wireguard_client_ynh 1.0.20210914~ynh1, commit 51a1f342).
 
 ================================================================================
+1.0.20210914+gate3~ynh2
+================================================================================
+
+Bug fix for the controller/client buttons, a per-host config download, and host
+configs that work as is in the official YunoHost wireguard_client app.
+
+config_panel.toml / conf/config_panel.template.toml (kept identical)
+    Root cause of "KeyError: 'compy_mode'" (HTTP 500 on PUT /apps/APP/actions/
+    compy.hostsbtn.compy_gen_host_confs, and every other button): 12 sections
+    had visible = "compy_mode != 'client'" (or == 'client'). YunoHost 12
+    (configpanel.py run_action) loads only the section of the button being run
+    (filter_key = (panel, section, None)), so compy_mode, which lives in
+    another section, is not in the evaluation context and
+    evaluate_simple_js_expression raises KeyError. The same applies to
+    `config get/set PANEL.SECTION.OPTION`.
+    Fix: no visible/enabled expression is left anywhere in the panel. The
+    scripts already refuse controller actions in client mode with a clear
+    message, so nothing depends on hiding. The recovery sections are collapsed.
+    Section id "actions" renamed "setup": the id equals the reserved
+    PanelModel field `actions`, which YunoHost always keeps in a filtered run.
+    CLI: compy.actions.compy_setup_vps -> compy.setup.compy_setup_vps, and
+    compy.actions.compy_resync_ports / compy_test_ports likewise.
+    compy_vps_host is optional (the actions check it when used), so a client
+    mode server can Save the page.
+    New alert option compy.hosts.compy_host_downloads (Download links).
+    Texts describe the official-app method first.
+
+scripts/_compy.sh
+    _compy_ensure_hosts_dir: creates $install_dir/hosts (700, root) first thing
+    in compy_write_host_confs and run__compy_gen_host_confs, so the folder
+    exists even when nothing can be written yet.
+    Host configs: no comment about client-mode-only features any more; added
+    PostUp/PostDown lines (one of each) that, under wg-quick's own eval and
+    set -e -o pipefail, add routes for 10/8, 172.16/12, 192.168/16, 169.254/16,
+    100.64/10 and the endpoint /32 through the underlay default gateway when no
+    such route exists (proto 98), add "from <own global IPv4> lookup main"
+    rules at priority 9800 so replies to connections on the server's own
+    public IP are not sent through the tunnel, and blackhole the IPv6 default
+    (metric 8192). PostDown removes only what PostUp added. No # and no %
+    except %i in those lines (wg-quick cuts at # and replaces %i).
+    get__compy_host_downloads: an alert getter that emits, per host with a
+    tunnel IP and a written conf, an <a download="NAME.conf" href="data:...">
+    link and the text in a <details> block. Runs with xtrace off (YunoHost runs
+    app scripts with bash -x). Names are validated; nothing is logged.
+    The generate button no longer prints "Copy it with sudo cat".
+
+scripts/upgrade
+    On a controller, runs compy_write_host_confs (never fails the upgrade) so
+    host configs written by gate3~ynh1 are rewritten in the new format.
+
+scripts/_common.sh
+    compy_migrate_gate3_settings: compy_mode is set to controller (or the
+    install answer) when missing, empty or neither controller nor client.
+    compy_install_files creates the hosts folder (700).
+
+doc/ADMIN.md, doc/ADMIN_fr.md, README.md
+    New: download, official-app steps, what the file contains and why,
+    what the official app does and does not do, caveats. CLI table updated.
+
+manifest.toml
+    version 1.0.20210914+gate3~ynh2.
+
+Not ours: the "Backup wireguard_client-pre-upgrade1 was deleted because it is
+replaced by a newer backup" INFO line (YunoHost keeps two rotating
+pre-upgrade backups, app.py) and the nginx "syntax is ok / test is successful"
+lines (YunoHost reloads nginx after an app upgrade; nginx -t writes to stderr,
+so they are shown as warnings). This package ships no nginx configuration.
+
+================================================================================
 1.0.20210914+gate3~ynh1
 ================================================================================
 

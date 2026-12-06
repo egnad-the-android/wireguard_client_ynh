@@ -29,7 +29,7 @@ After setup, ALL IPv4 internet traffic from this server goes through the VPS, ex
 
 The VPS is a single point of failure: if it goes down, your Compy loses internet until the watchdog (about 3 minutes) takes the tunnel down, or you click Turn tunnel off. All bandwidth then counts through the VPS (OVH US standard region is typically unmetered 500 Mbps). IPv6 internet is disabled while the tunnel is up (no AAAA records in this version).
 
-Recovery and more servers (gate3): one server is the controller (normally your Compy). It can add Additional hosts (other YunoHost servers, each with its own extra public IP on the VPS) and writes a ready-to-import config for each. On another YunoHost server, install this app in client mode and import that config: it never touches the VPS. If the controller is lost, any YunoHost server with this app can Adopt the existing Gate from the VPS state and carry on.
+Recovery and more servers (gate3): one server is the controller (normally your Compy). Steps 1 to 5 below are for the controller; on a server in client mode they refuse to run, so skip to "Client mode". The controller can add Additional hosts (other YunoHost servers, each with its own extra public IP on the VPS) and makes a ready-to-use WireGuard config for each. In Step 5, download that config from this page, then on the other server upload it in the official YunoHost WireGuard client app (add a tag, Save, choose the file, Save). That server never touches the VPS and does not need this app. This app also has a client mode as an alternative. If the controller is lost, any YunoHost server with this app can Adopt the existing Gate from the VPS state and carry on.
 
 If a button fails, the panel may only show "Failed to run action". The details are in Tools > Logs (or `yunohost log show`). If a log entry stays open and later admin tasks appear under it, run `sudo systemctl restart yunohost-api`."""
         type = "alert"
@@ -45,7 +45,7 @@ If a button fails, the panel may only show "Failed to run action". The details a
         choices.controller = "Controller: manage the VPS over SSH (your Compy, or a server taking over)"
         choices.client = "Client: only run a tunnel from a config made by the controller"
         default = "controller"
-        help = "Only one server should be the controller of a Gate. Client mode never connects to the VPS. Save after changing this; the page then shows the matching steps."
+        help = "Only one server should be the controller of a Gate. Client mode never connects to the VPS: the Steps 1 to 5 buttons then refuse to run. Save after changing this. A server that only needs a tunnel does not need this app at all: use the official YunoHost WireGuard client app with a config downloaded from the controller (Step 5)."
 
         [compy.mode.compy_wg_pubkey]
         ask = "This server's WireGuard public key"
@@ -56,7 +56,6 @@ If a button fails, the panel may only show "Failed to run action". The details a
 
     [compy.sshkey]
     name = "Step 1 — SSH key for the VPS"
-    visible = "compy_mode != 'client'"
 
         [compy.sshkey.compy_ssh_pubkey]
         ask = "This server's SSH public key (paste this into the VPS provider panel)"
@@ -74,13 +73,12 @@ If a button fails, the panel may only show "Failed to run action". The details a
 
     [compy.vps]
     name = "Step 2 — VPS address (click Save at the bottom of the page)"
-    visible = "compy_mode != 'client'"
 
         [compy.vps.compy_vps_host]
         ask = "VPS IP address or hostname"
         type = "string"
-        help = "Prefer the IPv4 address. This value also becomes the WireGuard® Endpoint host."
-        optional = false
+        help = "Prefer the IPv4 address. This value also becomes the WireGuard® Endpoint host. Leave it empty on a client-mode server (the actions check it before they use it)."
+        optional = true
 
         [compy.vps.compy_ssh_user]
         ask = "SSH user on the VPS"
@@ -99,7 +97,6 @@ If a button fails, the panel may only show "Failed to run action". The details a
 
     [compy.vpscheck]
     name = "Step 2b — Check the VPS connection (Save the address above first)"
-    visible = "compy_mode != 'client'"
 
         [compy.vpscheck.compy_host_fingerprint]
         ask = "SSH host key is not pinned yet. Click Test connection."
@@ -123,7 +120,6 @@ If a button fails, the panel may only show "Failed to run action". The details a
 
     [compy.tunnel]
     name = "Step 3 — Tunnel and ports (click Save at the bottom of the page)"
-    visible = "compy_mode != 'client'"
 
         [compy.tunnel.compy_wg_port]
         ask = "WireGuard UDP port on the VPS"
@@ -167,7 +163,6 @@ If a button fails, the panel may only show "Failed to run action". The details a
 
     [compy.portsbtn]
     name = "Step 3b — Port list helper"
-    visible = "compy_mode != 'client'"
 
         [compy.portsbtn.compy_reload_ports]
         type = "button"
@@ -175,25 +170,24 @@ If a button fails, the panel may only show "Failed to run action". The details a
         style = "info"
         icon = "refresh"
 
-    [compy.actions]
+    [compy.setup]
     name = "Step 4 — Set up the VPS"
-    visible = "compy_mode != 'client'"
 
-        [compy.actions.compy_setup_vps]
+        [compy.setup.compy_setup_vps]
         type = "button"
         ask = "Connect and set up the VPS"
         style = "success"
         icon = "rocket"
         help = "Requires a pinned host key. Makes THIS server the home peer of the Gate (refused if the VPS already has another home peer, unless Replace home peer is on). Generates the local WireGuard® key if needed, runs the setup script on the VPS over SSH (including any extra peers and the 'Allow traffic between peers' option), writes a full-tunnel client config, brings it up, and keeps it only if handshake, tunnel ping, and https://ip.yunohost.org (VPS public IP) all succeed. Otherwise the change is rolled back. If this fails, the panel may only show 'Failed to run action'; details are in Tools > Logs."
 
-        [compy.actions.compy_resync_ports]
+        [compy.setup.compy_resync_ports]
         type = "button"
         ask = "Re-sync ports"
         style = "info"
         icon = "exchange"
         help = "Re-runs the VPS script with the current port list, extra peers, additional hosts, and 'Allow traffic between peers' option (idempotent). After an Adopt, the home peer stays the adopted one. The tunnel itself is not rebuilt unless the peer key or subnet changed. Also applies firewall updates such as allowing a ping to the tunnel gateway. If this fails, the panel may only show 'Failed to run action'; details are in Tools > Logs."
 
-        [compy.actions.compy_test_ports]
+        [compy.setup.compy_test_ports]
         type = "button"
         ask = "Test public ports"
         style = "info"
@@ -202,10 +196,9 @@ If a button fails, the panel may only show "Failed to run action". The details a
 
     [compy.hosts]
     name = "Step 5 — Additional hosts (other servers with their own public IP; click Save)"
-    visible = "compy_mode != 'client'"
 
         [compy.hosts.compy_hosts_intro]
-        ask = """Each additional host is another server (for example a second YunoHost) that leaves the internet from its OWN extra public IPv4 on this VPS (an OVH Additional IP), with its own forwarded ports. First add that IP to the VPS network interface (see the admin guide), then add one line here per host, Save, and click Re-sync ports. Then click Write host configs and copy the host's file to that server.
+        ask = """Each additional host is another server (for example a second YunoHost) that leaves the internet from its OWN extra public IPv4 on this VPS (an OVH Additional IP), with its own forwarded ports. First add that IP to the VPS network interface (see the admin guide), then add one line here per host, Save, and click Re-sync ports. Then download that host's config just below (the link appears once the host has a tunnel IP) and upload it into the official YunoHost WireGuard client app on that server.
 
 Format, one host per line, fields in any order, `#` starts a comment:
 `name=mail2 public=203.0.113.7 tcp=25,80,443,587,993 udp=`
@@ -228,20 +221,25 @@ The same port may be used on different public IPs, but not twice on the same IP 
         optional = true
         help = "Example: name=mail2 public=203.0.113.7 tcp=25,443"
 
+        [compy.hosts.compy_host_downloads]
+        ask = "Host configs will appear here once a host has a name and a tunnel IP."
+        type = "alert"
+        style = "info"
+        bind = "null"
+
     [compy.hostsbtn]
     name = "Step 5b — Host configs"
-    visible = "compy_mode != 'client'"
 
         [compy.hostsbtn.compy_gen_host_confs]
         type = "button"
         ask = "Write host configs"
         style = "info"
         icon = "file"
-        help = "Writes /opt/yunohost/wireguard_client/hosts/NAME.conf (root only) for every host; it is also done after each Connect / Re-sync. A config without a private key is shown in the log; a config holding a private key generated here is not printed: copy it with sudo cat. Details are in Tools > Logs."
+        help = "Rewrites /opt/yunohost/wireguard_client/hosts/NAME.conf (root only; the folder is created if missing) for every host. This is also done after each Connect / Re-sync. The Download links in Step 5 show the same files (after Write host configs, reload this page). A config without a private key is shown in the log; a config holding a private key generated here is never printed there. Details are in Tools > Logs."
 
     [compy.recovery]
     name = "Recovery — take over an existing Gate (click Save)"
-    visible = "compy_mode != 'client'"
+    collapsed = true
 
         [compy.recovery.compy_recovery_intro]
         ask = """Use this on a NEW controller when the old one is lost or retired: add this server's SSH key to the VPS, enter the VPS address, Test connection and Pin host key, then click Adopt existing Gate. The ports, extra peers, additional hosts and subnet saved on the VPS are copied into this page; nothing on the VPS is changed or wiped. Afterwards Re-sync keeps the old home peer. To make THIS server the home peer instead (it then gets the forwarded ports of the VPS main IP), turn on Replace home peer, Save, and click Connect and set up the VPS. Only one server should manage the Gate at a time."""
@@ -257,7 +255,7 @@ The same port may be used on different public IPs, but not twice on the same IP 
 
     [compy.recoverybtn]
     name = "Recovery — adopt"
-    visible = "compy_mode != 'client'"
+    collapsed = true
 
         [compy.recoverybtn.compy_adopt]
         type = "button"
@@ -268,7 +266,6 @@ The same port may be used on different public IPs, but not twice on the same IP 
 
     [compy.client]
     name = "Client mode — import a config from the controller (click Save)"
-    visible = "compy_mode == 'client'"
 
         [compy.client.compy_client_intro]
         ask = """This server joins a Gate as an additional host. It does not need SSH access to the VPS and never changes it. On the controller: add a line for this server under Additional hosts (with this server's WireGuard public key shown above as key=, so no private key ever has to travel), Save, Re-sync ports, Write host configs. Copy that file here (for example with scp to /root/), enter its path below OR paste its content, Save, then click Import and start the tunnel. The tunnel is verified (handshake, ping, ip.yunohost.org shows the host's public IP) and rolled back if that fails."""
@@ -290,7 +287,6 @@ The same port may be used on different public IPs, but not twice on the same IP 
 
     [compy.clientbtn]
     name = "Client mode — import"
-    visible = "compy_mode == 'client'"
 
         [compy.clientbtn.compy_import_conf]
         type = "button"
