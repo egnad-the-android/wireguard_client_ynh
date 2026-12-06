@@ -35,11 +35,23 @@ The Advanced interfaces page from upstream is still there, for uploading ordinar
 5. Review the port list (pre-filled from the YunoHost firewall) and the networks that stay outside the tunnel. Optionally paste extra WireGuard® public keys (for example a Mac) and turn on **Allow traffic between peers** if those devices should reach this Compy through the VPS. Then press **Connect and set up the VPS**.
 6. For nohost.me, wait for DynDNS to pick up the VPS IP. For a custom domain, point the DNS A record at the VPS IPv4 address. Do not publish an AAAA record in this version. Set PTR/rDNS on the VPS if you send mail.
 
+### More servers and recovery (gate3)
+
+- **Additional hosts**: the controller (your Compy) can give other servers their own extra public IPv4 on the same VPS (for example OVH Additional IPs), each with its own forwarded ports and outbound address, and writes a drop-in WireGuard® config for each.
+- **Client mode**: on another YunoHost server, install this app in client mode and import that config (file path or paste). It sets up the same verified full tunnel as your Compy, with no SSH to the VPS and no change on the VPS.
+- **Recovery**: the VPS keeps the full state in `/etc/compy`. Any YunoHost server with this app can **Adopt existing Gate** (read-only), keep managing it, and optionally take over as home peer.
+
+Details, the host line format, the VPS IP configuration and the command line are in [doc/ADMIN.md](doc/ADMIN.md).
+
 If a button fails, the panel may only show "Failed to run action". The details are in **Tools > Logs** (or `yunohost log show`). If a log entry stays open and later admin tasks appear under it, run `sudo systemctl restart yunohost-api`.
 
 Removing the app does not uninstall the VPS side. To tear The Gate down later, run the setup script on the VPS with `--uninstall` while you still have SSH access.
 
 ## Changelog
+
+### 1.0.20210914+gate3~ynh1
+
+Controller mode with **Additional hosts** (one extra public IP per host on the same VPS, DNAT only for that IP, outbound SNAT to that IP, collision checks per IP), drop-in client configs per host, a **client import mode** for other YunoHost servers, and **Adopt existing Gate** for recovery. Your Compy's ports are now forwarded only for the VPS main IP (detected from the default route, or `--public-ip`). An empty Extra peers / Additional hosts field no longer wipes the VPS list unless this server synced it first. The VPS refuses a different home peer key unless **Replace home peer** is on. After upgrading, click **Re-sync ports** once. Also fixes port ranges (such as `8000-8100`) in the VPS script and an IFS leak in the panel rebuild that broke upgrades with extra Advanced interfaces.
 
 ### 1.0.20210914+gate2~ynh1
 

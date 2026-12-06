@@ -1,6 +1,88 @@
 # The Gate (fork of wireguard_client_ynh 1.0.20210914~ynh1, commit 51a1f342).
 
 ================================================================================
+1.0.20210914+gate3~ynh1
+================================================================================
+
+Controller mode: additional hosts with their own public IPs, drop-in client
+configs, a client import mode, and recovery by adopting the VPS state. Any
+YunoHost server with this app can now run a host tunnel or take over the Gate.
+
+conf/vps_setup.sh
+    New --host LINE (repeatable) / --clear-hosts. LINE is whitespace-separated
+    field=value tokens (name, public, key, ip, tcp, udp; any order; # comments).
+    Hosts are stored canonically in /etc/compy/hosts.list and re-read when
+    both args are omitted, so a plain re-run never drops them. Tunnel IPs are
+    auto-assigned from .10 (extra peers still from .3). Per host: a [Peer] in
+    wg0.conf, DNAT "iifname PUBLIC ip daddr HOST_PUB ... dnat to HOST_TIP",
+    forward public->host for those ports, and "snat to HOST_PUB" for its
+    tunnel IP before the generic masquerade. DNAT also matches packets
+    arriving on wg0 (hairpin) and the forward chain accepts wg0->wg0 only for
+    DNATed flows, so the Compy and hosts reach each other's public ports via
+    the public IPs (mail between them) without opening peer-to-peer traffic.
+    The home Compy DNAT now matches
+    only the VPS main IP (ip daddr MAIN_IP) instead of every address on the
+    public interface. Collisions are refused per (public IP, protocol),
+    including the home ports on the main IP; the same port on different IPs
+    is fine. SSH and WG ports are refused for every host. A host public IP
+    that is not on the interface gives a warning (COMPY_WARNING=, with ip addr
+    add / ifupdown / netplan hints) but the rules are still written.
+    detect_public_ip now prefers the default-route source address, then a
+    primary global address that is not a host IP; --public-ip overrides;
+    MAIN_IP is saved in /etc/compy/state.
+    New --export-state (read-only: prints state, ports, peers, hosts, home key)
+    and --replace-home-peer. Without the latter, a --peer-pubkey that differs
+    from the saved home peer is refused, so a second controller cannot take
+    the Gate by accident; with it, a host or extra peer using the new home key
+    is dropped. New output: COMPY_MAIN_IP, COMPY_HOME_PUBKEY, COMPY_SNAT_DNAT,
+    COMPY_PORTS, COMPY_HOST= (one per host), COMPY_HOSTS_COUNT, COMPY_WARNING=.
+    Fix: port ranges (8000-8100) failed under set -u because is_port reset
+    BASH_REMATCH. _trim now strips CR as documented.
+
+config_panel.toml and conf/config_panel.template.toml
+    New "Mode of this server" (controller | client) and this server's WG
+    public key. Controller sections are hidden in client mode and vice versa.
+    New Step 5 Additional hosts (+ Write host configs), Recovery (Replace home
+    peer, Adopt existing Gate), Client mode (config path or paste, Import and
+    start the tunnel). Bypass networks and tunnel status/control moved to
+    sections shown in both modes (ids compy.routing.*, compy.tunnelctl.*).
+
+scripts/_compy.sh
+    Hosts: panel validator, key generation for keyless hosts
+    ($install_dir/hosts/NAME.key, 600, dir 700), --host args, canonical list
+    written back after each run, hosts/NAME.conf (600) full-tunnel client
+    configs with PrivateKey filled only when generated here (else a
+    placeholder). Private keys are handled with xtrace off and never printed.
+    Extra peers / hosts: an empty field sends --clear-* only once synced
+    (compy_peers_synced / compy_hosts_synced); otherwise the VPS list is kept.
+    Client mode: get/set for the paste field (written to import/pasted.conf,
+    600, never in settings, deleted after import), import parser (one
+    [Interface], one [Peer], AllowedIPs must include 0.0.0.0/0; DNS, Table,
+    Pre/PostUp/Down and SaveConfig dropped; our PostUp/PostDown added;
+    placeholder PrivateKey filled with this server's key and checked against
+    Gate-Host-Public-Key), then verify-then-commit. SSH actions refuse to run
+    in client mode. The bypass route for the endpoint is read from the conf.
+    Adopt: reads --export-state and fills the panel; if the VPS home peer is
+    another server, Re-sync keeps that key (and its SNAT mode) and Connect is
+    refused unless Replace home peer is on (then reset after success).
+    compy_public_ip / compy_peer_ip are only taken from the VPS when this
+    server is the home peer.
+
+scripts/_common.sh, scripts/install, scripts/upgrade, manifest.toml
+    Install questions compy_mode (controller default) and an optional
+    compy_client_conf_path for a one-shot client import. Upgrade migration:
+    existing installs become controllers; compy_peers_synced = 1 only when the
+    extra-peers field was non-empty (gate2 always pushed it); new keys added
+    without overwriting. Fix: compy_regen_config_panel no longer sets
+    IFS=',' around ynh_config_add (same getopts "line 99" failure as gate2's
+    IFS bug, hit when extra Advanced interfaces exist).
+
+README.md, doc/ADMIN.md, doc/ADMIN_fr.md
+    Modes, additional hosts (VPS IP alias, host line format, fetching the
+    config), client install (one shot or with no private key in transit),
+    takeover steps, and a CLI reference.
+
+================================================================================
 1.0.20210914+gate2~ynh1
 ================================================================================
 
