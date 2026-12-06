@@ -198,7 +198,7 @@ If a button fails, the panel may only show "Failed to run action". The details a
     name = "Step 5 — Additional hosts (other servers with their own public IP; click Save)"
 
         [compy.hosts.compy_hosts_intro]
-        ask = """Each additional host is another server (for example a second YunoHost) that leaves the internet from its OWN extra public IPv4 on this VPS (an OVH Additional IP), with its own forwarded ports. First add that IP to the VPS network interface (see the admin guide), then add one line here per host, Save, and click Re-sync ports. Then download that host's config just below (the link appears once the host has a tunnel IP) and upload it into the official YunoHost WireGuard client app on that server.
+        ask = """Each additional host is another server (for example a second YunoHost) that leaves the internet from its OWN extra public IPv4 on this VPS (an OVH Additional IP), with its own forwarded ports. First add that IP to the VPS network interface (see the admin guide), then add one line here per host, Save, and click Re-sync ports. Then download that host's config just below (the official-app Download link appears once the host has a tunnel IP and a private key generated here) and upload it into the official YunoHost WireGuard client app on that server. If you leave key= empty, this server generates the keypair (Write host configs or Re-sync); if you put the other server's own public key in key=, there is no official-app download (use The Gate in client mode on that host). To replace a generated key this server no longer has, remove key= from the line, Save, and click Re-sync ports.
 
 Format, one host per line, fields in any order, `#` starts a comment:
 `name=mail2 public=203.0.113.7 tcp=25,80,443,587,993 udp=`
@@ -235,7 +235,7 @@ The same port may be used on different public IPs, but not twice on the same IP 
         ask = "Write host configs"
         style = "info"
         icon = "file"
-        help = "Rewrites /opt/yunohost/wireguard_client/hosts/NAME.conf (root only; the folder is created if missing) for every host. This is also done after each Connect / Re-sync. The Download links in Step 5 show the same files (after Write host configs, reload this page). A config without a private key is shown in the log; a config holding a private key generated here is never printed there. Details are in Tools > Logs."
+        help = "Rewrites /opt/yunohost/wireguard_client/hosts/NAME.conf (root only; the folder is created if missing) for every host. If a host line has no key=, a keypair is generated or reused and written into the file and into the panel (key=<pubkey>). This is also done after each Connect / Re-sync. Reload this page for the Download links in Step 5. A file without a private key (a key= this server does not have) is not offered as an official-app download. Details are in Tools > Logs."
 
     [compy.recovery]
     name = "Recovery — take over an existing Gate (click Save)"

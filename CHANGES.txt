@@ -1,6 +1,46 @@
 # The Gate (fork of wireguard_client_ynh 1.0.20210914~ynh1, commit 51a1f342).
 
 ================================================================================
+1.0.20210914+gate3~ynh3
+================================================================================
+
+Host configs written with no key= (but with ip= already set) no longer use a
+placeholder private key. The official WireGuard client app was rejecting those
+files: Key is not the correct length or format: `<PASTE-PRIVATE-KEY-HERE>'.
+
+Root cause: compy_write_host_confs only filled PrivateKey when the host line
+already had key=<pubkey> matching hosts/NAME.pub. Key generation lived only in
+compy_append_vps_host_args (Connect / Re-sync). The writer skipped a host
+without a tunnel IP, but a line such as
+`name=egnad public=… ip=10.99.0.10 tcp=…` (no key=) has an IP, so Write (and
+the Download link, once a name and IP are set) emitted a placeholder file and
+a comment that wrongly said the admin had supplied a public key. After Re-sync
+the panel is rewritten with key=<the generated pubkey>; that match already
+worked (suspect (a) is not the bug), so a later Write would have been fine —
+the broken file was the one produced before any key existed.
+
+scripts/_compy.sh
+    New compy_host_generate_key (always a fresh keypair in NAME.key, 600) and
+    _compy_host_pubkey (from the stored private key). Write host configs calls
+    _compy_prepare_generated_host_keys: a line with no key= reuses a stored
+    keypair if it has one, otherwise generates one, and writes key=<pubkey>
+    back into the panel so a later Re-sync does not rotate by accident.
+    Connect / Re-sync with an empty key= always generate a fresh keypair and
+    send it to the VPS (clearing key= is how you rotate a key this controller
+    no longer has). The conf writer treats key= as generated whenever it
+    matches the stored pubkey, and as foreign only when it does not.
+    get__compy_host_downloads: no official-app Download link for a placeholder
+    file; a warning explains the official app will reject it and how to get a
+    working file (remove key=, Save, Re-sync, reload). The incomplete text is
+    still available for The Gate in client mode.
+
+doc/ADMIN.md, doc/ADMIN_fr.md, README.md
+    Document the bug, the Download warning, and the rotation steps.
+
+manifest.toml
+    version 1.0.20210914+gate3~ynh3.
+
+================================================================================
 1.0.20210914+gate3~ynh2
 ================================================================================
 
