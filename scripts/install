@@ -16,10 +16,13 @@ source /usr/share/yunohost/helpers
 # Needed for the config panel
 ynh_app_setting_set --key=interfaces --value=""
 
-# The Gate panel defaults, SSH key, and shipped scripts
+# The Gate panel defaults, SSH key, and shipped scripts.
+# compy_mode and compy_client_conf_path come from the install questions
+# (manifest) and are already saved as settings by the core.
 compy_ensure_settings
 compy_install_files
 compy_ensure_ssh_key
+compy_ensure_wg_keys
 
 #=================================================
 # SYSTEM CONFIGURATION
@@ -33,5 +36,21 @@ systemctl daemon-reload
 #=================================================
 # END OF SCRIPT
 #=================================================
+
+#=================================================
+# CLIENT MODE: optional one-shot import
+#=================================================
+if [[ "$(compy_mode)" == "client" ]]; then
+    ynh_print_info "Client mode. This server's WireGuard public key (give it to the controller as key= on this host's line): $(tr -d '\n' <"$install_dir/keys/wg_client.pub")"
+    client_conf_path="$(ynh_app_setting_get --key=compy_client_conf_path || true)"
+    if [[ -n "$client_conf_path" ]]; then
+        ynh_script_progression "Importing The Gate client config from $client_conf_path..."
+        # A failed import is rolled back and must not fail the whole install:
+        # the admin can fix the config and click Import on The Gate page.
+        if ! (compy_import_client_conf "$client_conf_path"); then
+            ynh_print_warn "The Gate client config was not imported (see above). Fix it, then use The Gate page: Import and start the tunnel."
+        fi
+    fi
+fi
 
 ynh_script_progression "Installation of $app completed. Open The Gate page to connect a VPS, or the Advanced interfaces page to upload a WireGuard client config."

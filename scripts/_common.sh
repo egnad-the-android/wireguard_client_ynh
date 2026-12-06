@@ -35,6 +35,13 @@ compy_init_settings() {
     ynh_app_setting_set --key=compy_full_tunnel --value="0"
     ynh_app_setting_set --key=compy_extra_peers --value=""
     ynh_app_setting_set --key=compy_allow_peer_traffic --value="0"
+    # Fresh installs start with nothing synced: an empty list is not sent
+    # as --clear-* until this server has synced (or adopted) the VPS list.
+    ynh_app_setting_set --key=compy_peers_synced --value="0"
+    ynh_app_setting_set --key=compy_hosts --value=""
+    ynh_app_setting_set --key=compy_hosts_synced --value="0"
+    ynh_app_setting_set --key=compy_replace_home --value="0"
+    ynh_app_setting_set --key=compy_home_pubkey_override --value=""
     ynh_app_setting_set --key=compy_initialized --value="1"
 }
 
@@ -63,6 +70,42 @@ compy_ensure_settings() {
             ynh_app_setting_set --key=compy_allow_peer_traffic --value="0"
         fi
     fi
+    compy_migrate_gate3_settings
+}
+
+_compy_setting_absent() {
+    ! grep -q "^$1:" "/etc/yunohost/apps/${app}/settings.yml" 2>/dev/null
+}
+
+# gate3: controller/client mode, additional hosts, adopt/replace, sync flags.
+# Existing installs (gate1/gate2) become controllers. Their extra-peer list
+# was pushed to the VPS on every run before gate3, so it counts as synced
+# when non-empty; an empty list stays "not synced" so the first gate3 run
+# keeps whatever the VPS has saved.
+compy_migrate_gate3_settings() {
+    if _compy_setting_absent compy_mode; then
+        local mode="${compy_mode:-controller}"
+        [[ "$mode" == "client" ]] || mode="controller"
+        ynh_app_setting_set --key=compy_mode --value="$mode"
+    fi
+    if _compy_setting_absent compy_peers_synced; then
+        if [[ -n "$(ynh_app_setting_get --key=compy_extra_peers 2>/dev/null || true)" ]]; then
+            ynh_app_setting_set --key=compy_peers_synced --value="1"
+        else
+            ynh_app_setting_set --key=compy_peers_synced --value="0"
+        fi
+    fi
+    local k
+    for k in compy_hosts compy_home_pubkey_override compy_client_conf_path; do
+        if _compy_setting_absent "$k"; then
+            ynh_app_setting_set --key="$k" --value=""
+        fi
+    done
+    for k in compy_hosts_synced compy_replace_home; do
+        if _compy_setting_absent "$k"; then
+            ynh_app_setting_set --key="$k" --value="0"
+        fi
+    done
 }
 
 # Copy shipped scripts into $install_dir so they are backed up and available
@@ -107,10 +150,12 @@ compy_regen_config_panel() {
     cat "$template" >"$dest"
 
     local interfaces_list i
+    local -a interfaces_arr=()
     interfaces_list="$(ynh_app_setting_get --key=interfaces 2>/dev/null || true)"
-    local IFS=','
-    # shellcheck disable=SC2086
-    for i in ${interfaces_list}; do
+    # Split without changing IFS for the loop body: a leaked IFS=',' breaks
+    # ynh_config_add's argument parsing (same bug class as gate2's IFS fix).
+    IFS=',' read -r -a interfaces_arr <<<"$interfaces_list"
+    for i in "${interfaces_arr[@]+"${interfaces_arr[@]}"}"; do
         i="${i//[$'\t\r\n ']/}"
         # The Gate tunnel (interface name compy) is managed by The Gate page, not an upload widget.
         [[ -n "$i" && "$i" != "compy" ]] || continue
